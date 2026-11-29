@@ -98,7 +98,12 @@ export class PetCoreService {
   async getWallet(userId: bigint): Promise<PetWallet> {
     const exist = await this.db.petWallet.findUnique({ where: { userId } })
     if (exist) return exist
-    return this.db.petWallet.create({ data: { userId, coins: 0, lastCollectAt: new Date() } })
+    // 并发首帧请求可能同时判定“不存在”，upsert 避免撞主键
+    return this.db.petWallet.upsert({
+      where: { userId },
+      create: { userId, coins: 0, lastCollectAt: new Date() },
+      update: {},
+    })
   }
 
   async getInventory(userId: bigint) {

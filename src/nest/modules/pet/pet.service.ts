@@ -48,15 +48,24 @@ export class PetService {
           privacyVisit: true,
         },
       })
-      await tx.petWallet.create({
-        data: { userId, coins: 0, lastCollectAt: now },
+      // 补给站等入口会提前创建钱包，此处必须 upsert，直接 create 会撞主键导致领养事务整体回滚
+      await tx.petWallet.upsert({
+        where: { userId },
+        create: { userId, coins: 0, lastCollectAt: now },
+        update: {},
       })
       for (const item of PET_ITEMS.slice(0, 2)) {
-        await tx.petInventory.create({
-          data: { id: genId(), userId, itemKey: item.itemKey, qty: item.itemKey === 'cat_food' ? 3 : 1 },
+        await tx.petInventory.upsert({
+          where: { userId_itemKey: { userId, itemKey: item.itemKey } },
+          create: { id: genId(), userId, itemKey: item.itemKey, qty: item.itemKey === 'cat_food' ? 3 : 1 },
+          update: {},
         })
       }
-      await tx.petSkinUnlock.create({ data: { id: genId(), userId, skinKey } })
+      await tx.petSkinUnlock.upsert({
+        where: { userId_skinKey: { userId, skinKey } },
+        create: { id: genId(), userId, skinKey },
+        update: {},
+      })
       await this.core.addCoins(tx, userId, 100, 'adopt', null, '领养礼金')
       await tx.petEventLog.create({
         data: {
