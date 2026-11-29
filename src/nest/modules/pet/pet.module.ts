@@ -3,7 +3,6 @@
  * 小程序 REST /api/pet/* + Admin /api/pet/admin/* + 定时任务 + WS 频道推送
  */
 import { Module } from '@nestjs/common'
-import { PointsModule } from '../points/points.module'
 import { LogsModule } from '../logs/logs.module'
 import { PetController } from './pet.controller'
 import { PetService } from './pet.service'
@@ -25,7 +24,7 @@ import { PetAdminService } from './pet.admin.service'
 import { PetSchedulerService } from './pet.scheduler.service'
 
 @Module({
-  imports: [PointsModule, LogsModule],
+  imports: [LogsModule],
   controllers: [
     PetController,
     PetFriendController,

@@ -340,14 +340,9 @@ export class PetAdminService {
       this.db.petWallet.aggregate({ _sum: { coins: true } }),
       this.db.petEventLog.count({ where: { createdAt: { gte: new Date(Date.now() - 86400000) } } }),
       this.db.petFriend.count({ where: { status: 'bonded' } }),
-      this.db.pointsTransaction.findMany({
-        where: {
-          source: 'pet_exchange',
-          status: 'COMPLETED',
-          points: { lt: 0 },
-          createdAt: { gte: rangeStart, lt: rangeEnd },
-        },
-        select: { points: true, createdAt: true },
+      this.db.partyStarTrans.findMany({
+        where: { source: 'pet_exchange', createdAt: { gte: rangeStart, lt: rangeEnd } },
+        select: { amount: true, createdAt: true },
       }),
       this.db.petSkinUnlock.findMany({
         where: { unlockedAt: { gte: rangeStart, lt: rangeEnd } },
@@ -412,8 +407,10 @@ export class PetAdminService {
     for (const row of starRows) {
       const key = dayKey(0, row.createdAt)
       daily[key] ||= emptyDay(key)
-      daily[key].starConsumed += -row.points
-      starConsumed += -row.points
+      // 流水 amount 为负数（支出），取反得到实际消耗星光
+      const spent = -row.amount
+      daily[key].starConsumed += spent
+      starConsumed += spent
     }
     const skinCounts: Record<string, number> = Object.fromEntries(PET_SKINS.map(s => [s.skinKey, 0]))
     for (const row of skinRows) {

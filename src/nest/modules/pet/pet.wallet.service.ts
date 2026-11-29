@@ -15,7 +15,6 @@ import {
   PET_CODES,
 } from './pet.constants'
 import { dayKey, genId, petView, pickWeighted, walletView } from './pet.util'
-import { PointsService } from '../points/points.service'
 import { pushUser } from './pet.ws'
 
 type Prize = {
@@ -54,25 +53,31 @@ function drawPrize(list: Prize[], pity: number) {
 
 @Injectable()
 export class PetWalletService {
-  constructor(
-    private readonly core: PetCoreService,
-    private readonly points: PointsService
-  ) {}
+  constructor(private readonly core: PetCoreService) {}
+
+  /** 星光权威账：与小程序其他页面一致，读 party_profile.star_val（client_key = tk_<uid>） */
+  private starClientKey(userId: bigint) {
+    return `tk_${userId}`
+  }
 
   private async starSummary(userId: bigint) {
-    const account = await this.points.getAccount(Number(userId))
+    const profile = await this.core.db.partyProfile.findUnique({
+      where: { clientKey: this.starClientKey(userId) },
+      select: { starVal: true },
+    })
     const wallet = await this.core.getWallet(userId)
     const config = await this.core.getConfig('economy')
     const today = dayKey()
     const used = wallet.exchangeDay === today ? wallet.exchangeStar : 0
     const rate = Number(config.exchangeRate) || 100
     const limit = Number(config.exchangeStarDaily) || 20
+    const balance = profile?.starVal || 0
     return {
-      balance: account.availablePoints,
+      balance,
       todayUsed: used,
       limit,
       exchangeRate: rate,
-      canExchangeStar: Math.max(0, Math.min(account.availablePoints, limit - used)),
+      canExchangeStar: Math.max(0, Math.min(balance, limit - used)),
     }
   }
 
@@ -220,22 +225,39 @@ export class PetWalletService {
     if (used + starAmount > limit) {
       throw new PetException(PET_CODES.EXCHANGE_LIMIT, `今日最多兑换 ${limit} 星光`)
     }
-    const account = await this.points.getAccount(Number(userId))
-    if (account.availablePoints < starAmount) {
+    const account = await this.core.db.partyProfile.findUnique({
+      where: { clientKey: this.starClientKey(userId) },
+      select: { starVal: true },
+    })
+    if ((account?.starVal || 0) < starAmount) {
       throw new PetException(PET_CODES.STAR_NOT_ENOUGH, '星光不足')
     }
     const coinAmount = starAmount * rate
-    const pointsRef = refId || `pet_exchange:${userId}:${genId().slice(0, 16)}`
-    await this.points.operatePoints({
-      userId: Number(userId),
-      points: -starAmount,
-      source: 'pet_exchange',
-      referenceId: pointsRef,
-      referenceType: 'pet',
-      description: 'pet_star_to_coin',
-    })
+    const refIdFinal = refId || `pet_exchange:${userId}:${genId().slice(0, 16)}`
+    const clientKey = this.starClientKey(userId)
     const updated = await this.core.db.$transaction(async tx => {
-      const w = await this.core.addCoins(tx, userId, coinAmount, 'star_exchange', pointsRef, '星光兑换')
+      // 星光从 party_profile 扣减：条件更新保证并发下不会透支
+      const debited = await tx.partyProfile.updateMany({
+        where: { clientKey, starVal: { gte: starAmount } },
+        data: { starVal: { decrement: starAmount } },
+      })
+      if (!debited.count) throw new PetException(PET_CODES.STAR_NOT_ENOUGH, '星光不足')
+      const profile = await tx.partyProfile.findUnique({
+        where: { clientKey },
+        select: { starVal: true },
+      })
+      await tx.partyStarTrans.create({
+        data: {
+          id: genId(),
+          clientKey,
+          amount: -starAmount,
+          balanceAfter: profile?.starVal || 0,
+          source: 'pet_exchange',
+          day: today,
+          remark: refIdFinal,
+        },
+      })
+      const w = await this.core.addCoins(tx, userId, coinAmount, 'star_exchange', refIdFinal, '星光兑换')
       await tx.petWallet.update({
         where: { userId },
         data: { exchangeDay: today, exchangeStar: used + starAmount },
@@ -245,7 +267,7 @@ export class PetWalletService {
     await this.core.addEvent(userId, 'exchange', `${starAmount} 星光换到 ${coinAmount} 金币`)
     const star = await this.starSummary(userId)
     return {
-      refId: pointsRef,
+      refId: refIdFinal,
       starAmount,
       coinAmount,
       starBalanceAfter: star.balance,
