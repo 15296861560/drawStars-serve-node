@@ -21,6 +21,7 @@ export interface PartyWsEnvelope {
 /** party 域 WS 网关（由 PartyGameService 实现） */
 export interface PartyWsGateway {
   onMemberJoined(member: WsMember): void
+  onMemberLeft(member: WsMember): void
   onMemberMessage(member: WsMember, envelope: PartyWsEnvelope): void
 }
 

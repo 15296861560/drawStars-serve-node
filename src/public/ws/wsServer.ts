@@ -141,6 +141,12 @@ function handleConnection(client: WebSocket, req: IncomingMessage) {
       code === 1000 ? '（前端主动关闭，如换页）' : code === 1006 ? '（链路异常断开）' : ''
     const extra = reason && reason.length ? ' | reason=' + reason.toString().slice(0, 80) : ''
     console.log(`[ws] close ${channelId || '(无频道)'} | client=${clientKey} | code=${code}${why}${extra}`)
+    // party 编排层：成员离频道（WS 壳早于 Nest 容器启动，桥可能为 null）
+    try {
+      partyWsBridge()?.onMemberLeft(member)
+    } catch (err) {
+      console.error('[ws] onMemberLeft error:', err)
+    }
   })
 }
 

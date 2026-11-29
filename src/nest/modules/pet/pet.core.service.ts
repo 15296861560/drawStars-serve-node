@@ -1,0 +1,409 @@
+/**
+ * 宠物域核心服务：档案 / 钱包 / 成长 / 体力 / 金币账本 / 皮肤判定 / 足迹 / 配置 / 结伴列表
+ * - 所有资产写操作在调用方事务内执行（db 参数为 Prisma.TransactionClient 或 PrismaClient）
+ * - 体力求值惰性结算，金币待领取按 30 分钟步进（上限 300）
+ */
+import { Injectable } from '@nestjs/common'
+import type { Pet, PetWallet, Prisma } from '@prisma/client'
+import { PrismaService } from '../../prisma/prisma.service'
+import {
+  COIN_PENDING_CAP,
+  COIN_PENDING_STEP_MS,
+  COIN_PENDING_STEP_VALUE,
+  EVENT_TITLES,
+  FRIEND_LIMIT,
+  MAX_LEVEL,
+  PET_CONFIG_DEFAULTS,
+  PET_ITEMS,
+  PET_SKINS,
+  STAMINA_STEP_MS,
+  STAMINA_STEP_VALUE,
+  growthNeed,
+  staminaCapOf,
+} from './pet.constants'
+import { PetException } from './pet.exception'
+import { PET_CODES } from './pet.constants'
+import { dayKey, genId, inventoryView, parseUserId, petView, walletView } from './pet.util'
+import { pushUser } from './pet.ws'
+
+export type DbLike = Prisma.TransactionClient
+
+@Injectable()
+export class PetCoreService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  get db() {
+    return this.prisma.client
+  }
+
+  /* ---------- 身份 ---------- */
+  uidOf(auth: Record<string, unknown> | null | undefined): bigint {
+    const uid = parseUserId(auth as { uid?: unknown })
+    if (!uid) {
+      throw new PetException(PET_CODES.NO_PET, '登录状态已失效，请重新登录', 401)
+    }
+    return uid
+  }
+
+  /* ---------- 配置 ---------- */
+  async getConfig(group: string): Promise<Record<string, unknown>> {
+    const row = await this.db.petConfig.findUnique({ where: { key: group } })
+    const base = PET_CONFIG_DEFAULTS[group] || {}
+    const stored = row && row.value && typeof row.value === 'object' ? (row.value as object) : {}
+    return { ...base, ...stored }
+  }
+
+  async getConfigs(groups: string[]): Promise<Record<string, Record<string, unknown>>> {
+    const out: Record<string, Record<string, unknown>> = {}
+    for (const g of groups) out[g] = await this.getConfig(g)
+    return out
+  }
+
+  /* ---------- 档案 ---------- */
+  async getPet(userId: bigint): Promise<Pet | null> {
+    return this.db.pet.findUnique({ where: { userId } })
+  }
+
+  async requirePet(userId: bigint): Promise<Pet> {
+    const pet = await this.getPet(userId)
+    if (!pet) throw new PetException(PET_CODES.NO_PET, '还没有领养宠物')
+    return pet
+  }
+
+  async requireIdlePet(userId: bigint): Promise<Pet> {
+    const pet = await this.settleStamina(await this.requirePet(userId))
+    if (pet.status === 'traveling') {
+      throw new PetException(PET_CODES.TRAVELING, '宠物正在出游，先等它回来吧')
+    }
+    return pet
+  }
+
+  async getUserName(userId: bigint): Promise<string> {
+    const u = await this.db.user.findUnique({ where: { id: userId }, select: { name: true } })
+    return (u && u.name) || '星旅人'
+  }
+
+  async getUserNames(ids: bigint[]): Promise<Record<string, string>> {
+    if (!ids.length) return {}
+    const rows = await this.db.user.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true },
+    })
+    const map: Record<string, string> = {}
+    for (const r of rows) map[String(r.id)] = r.name || '星旅人'
+    return map
+  }
+
+  /* ---------- 钱包 ---------- */
+  async getWallet(userId: bigint): Promise<PetWallet> {
+    const exist = await this.db.petWallet.findUnique({ where: { userId } })
+    if (exist) return exist
+    return this.db.petWallet.create({ data: { userId, coins: 0, lastCollectAt: new Date() } })
+  }
+
+  async getInventory(userId: bigint) {
+    const rows = await this.db.petInventory.findMany({
+      where: { userId },
+      orderBy: { itemKey: 'asc' },
+    })
+    if (!rows.length) return []
+    return inventoryView(rows)
+  }
+
+  pendingCoins(wallet: PetWallet, now = Date.now()): { pending: number; nextCoinIn: number } {
+    const elapsed = now - new Date(wallet.lastCollectAt).getTime()
+    if (elapsed < COIN_PENDING_STEP_MS) {
+      return { pending: 0, nextCoinIn: Math.ceil((COIN_PENDING_STEP_MS - elapsed) / 1000) }
+    }
+    const steps = Math.floor(elapsed / COIN_PENDING_STEP_MS)
+    const pending = Math.min(COIN_PENDING_CAP, steps * COIN_PENDING_STEP_VALUE)
+    const rem = elapsed % COIN_PENDING_STEP_MS
+    return { pending, nextCoinIn: Math.ceil((COIN_PENDING_STEP_MS - rem) / 1000) }
+  }
+
+  /** 事务内加/扣金币并写账本；扣减为负时余额不足抛业务码 */
+  async addCoins(
+    db: DbLike,
+    userId: bigint,
+    delta: number,
+    source: string,
+    refId?: string | null,
+    remark = ''
+  ): Promise<PetWallet> {
+    if (!Number.isFinite(delta) || delta === 0) return this.getWallet(userId)
+    const wallet = await db.petWallet.upsert({
+      where: { userId },
+      create: { userId, coins: Math.max(0, delta), lastCollectAt: new Date() },
+      update: { coins: { increment: delta } },
+    })
+    if (wallet.coins < 0) {
+      throw new PetException(PET_CODES.COIN_NOT_ENOUGH, '金币不够啦，去攒一点吧')
+    }
+    await db.petCoinLedger.create({
+      data: {
+        id: genId(),
+        userId,
+        delta,
+        balanceAfter: wallet.coins,
+        source,
+        refId: refId || null,
+        remark,
+      },
+    })
+    return wallet
+  }
+
+  async grantItem(db: DbLike, userId: bigint, itemKey: string, qty: number) {
+    if (!qty || qty <= 0) return
+    await db.petInventory.upsert({
+      where: { userId_itemKey: { userId, itemKey } },
+      create: { id: genId(), userId, itemKey, qty },
+      update: { qty: { increment: qty } },
+    })
+  }
+
+  async consumeItem(db: DbLike, userId: bigint, itemKey: string, qty = 1): Promise<boolean> {
+    const row = await db.petInventory.findUnique({
+      where: { userId_itemKey: { userId, itemKey } },
+    })
+    if (!row || row.qty < qty) return false
+    await db.petInventory.update({
+      where: { userId_itemKey: { userId, itemKey } },
+      data: { qty: { decrement: qty } },
+    })
+    return true
+  }
+
+  /* ---------- 体力 ---------- */
+  async settleStamina(pet: Pet): Promise<Pet> {
+    const now = Date.now()
+    const last = new Date(pet.staminaUpdatedAt).getTime()
+    const cap = staminaCapOf(pet.level)
+    if (pet.stamina >= cap) {
+      if (pet.stamina > cap || last !== now) {
+        return this.db.pet.update({
+          where: { id: pet.id },
+          data: { stamina: Math.min(pet.stamina, cap), staminaUpdatedAt: new Date(now) },
+        })
+      }
+      return pet
+    }
+    const elapsed = now - last
+    if (elapsed < STAMINA_STEP_MS) return pet
+    const steps = Math.floor(elapsed / STAMINA_STEP_MS)
+    const stamina = Math.min(cap, pet.stamina + steps * STAMINA_STEP_VALUE)
+    const base =
+      stamina >= cap ? now : last + steps * STAMINA_STEP_MS
+    return this.db.pet.update({
+      where: { id: pet.id },
+      data: { stamina, staminaUpdatedAt: new Date(base) },
+    })
+  }
+
+  async spendStamina(db: DbLike, pet: Pet, amount: number): Promise<Pet> {
+    const cap = staminaCapOf(pet.level)
+    const settled = pet.stamina > cap ? cap : pet.stamina
+    if (settled < amount) {
+      throw new PetException(PET_CODES.STAMINA_NOT_ENOUGH, '体力不足，休息一会儿再来')
+    }
+    return db.pet.update({
+      where: { id: pet.id },
+      data: { stamina: { decrement: amount } },
+    })
+  }
+
+  /* ---------- 成长 ---------- */
+  async applyGrowth(db: DbLike, pet: Pet, delta: number) {
+    let level = pet.level
+    let growth = pet.growth
+    let winPoints = pet.winPoints
+    let levelUp = false
+    if (delta > 0) {
+      if (level >= MAX_LEVEL) {
+        winPoints += delta
+      } else {
+        growth += delta
+        while (level < MAX_LEVEL && growth >= growthNeed(level)) {
+          growth -= growthNeed(level)
+          level += 1
+          levelUp = true
+        }
+        if (level >= MAX_LEVEL) {
+          winPoints += growth
+          growth = 0
+        }
+      }
+    }
+    const updated = await db.pet.update({
+      where: { id: pet.id },
+      data: { level, growth, winPoints },
+    })
+    return { pet: updated, levelUp }
+  }
+
+  /* ---------- 足迹 ---------- */
+  async addEvent(
+    userId: bigint,
+    type: string,
+    title?: string,
+    payload?: Record<string, unknown>
+  ) {
+    try {
+      await this.db.petEventLog.create({
+        data: {
+          id: genId(),
+          userId,
+          type,
+          title: title || EVENT_TITLES[type] || type,
+          payloadJson: payload ? (payload as object) : undefined,
+        },
+      })
+    } catch {
+      /* 足迹失败不影响主流程 */
+    }
+  }
+
+  async listEvents(userId: bigint, type: string, page: number, pageSize: number, skip: number) {
+    const where: Record<string, unknown> = { userId }
+    if (type) where.type = type
+    const [total, rows] = await Promise.all([
+      this.db.petEventLog.count({ where }),
+      this.db.petEventLog.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: pageSize,
+      }),
+    ])
+    return {
+      list: rows.map(r => ({
+        id: r.id,
+        type: r.type,
+        title: r.title,
+        payload: r.payloadJson || null,
+        createdAt: r.createdAt,
+        timeText: r.createdAt,
+      })),
+      total,
+      page,
+      pageSize,
+    }
+  }
+
+  /* ---------- 结伴列表 ---------- */
+  async bondList(userId: bigint) {
+    const today = dayKey()
+    const bonds = await this.db.petFriend.findMany({
+      where: {
+        status: { in: ['streak', 'bonded'] },
+        OR: [{ userAId: userId }, { userBId: userId }],
+      },
+      orderBy: { updatedAt: 'desc' },
+    })
+    const otherIds = bonds.map(b => (b.userAId === userId ? b.userBId : b.userAId))
+    const pets = otherIds.length
+      ? await this.db.pet.findMany({ where: { userId: { in: otherIds } } })
+      : []
+    const names = await this.getUserNames(otherIds)
+    const petMap: Record<string, Pet> = {}
+    for (const p of pets) petMap[String(p.userId)] = p
+    return bonds.map(b => {
+      const other = b.userAId === userId ? b.userBId : b.userAId
+      const pet = petMap[String(other)]
+      return {
+        userId: String(other),
+        name: names[String(other)] || '星旅人',
+        petName: pet ? pet.name : '',
+        species: pet ? pet.species : 'cat',
+        level: pet ? pet.level : 1,
+        streakDays: b.streakDays,
+        status: b.status,
+        buffActive: b.buffDay === today,
+        bondedAt: b.bondedAt,
+      }
+    })
+  }
+
+  /* ---------- 皮肤统计 / 解锁 ---------- */
+  async skinStats(userId: bigint, pet?: Pet | null) {
+    const target = pet || (await this.getPet(userId))
+    const [bondCount, travelCount, feedCount, friendFeedCount, gomokuWins] = await Promise.all([
+      this.db.petFriend.count({
+        where: {
+          status: { in: ['streak', 'bonded'] },
+          OR: [{ userAId: userId }, { userBId: userId }],
+        },
+      }),
+      this.db.petTravel.count({ where: { userId, status: 'claimed' } }),
+      this.db.petFeedLog.count({ where: { ownerUserId: userId } }),
+      this.db.petFriendFeed.count({ where: { fromUserId: userId } }),
+      this.db.petGomokuMatch.count({ where: { winnerUserId: userId, status: 'finished' } }),
+    ])
+    return {
+      level: target ? target.level : 1,
+      bond_count: bondCount,
+      travel_count: travelCount,
+      feed_count: feedCount,
+      friend_feed: friendFeedCount,
+      gomoku_win: gomokuWins,
+      default: 1,
+    }
+  }
+
+  /** 检查并写入解锁，返回新解锁皮肤 key */
+  async checkSkins(userId: bigint, pet?: Pet | null): Promise<string[]> {
+    const stats = await this.skinStats(userId, pet)
+    const owned = await this.db.petSkinUnlock.findMany({ where: { userId } })
+    const ownedSet = new Set(owned.map(o => o.skinKey))
+    const unlocked: string[] = []
+    for (const skin of PET_SKINS) {
+      if (ownedSet.has(skin.skinKey)) continue
+      const value = (stats as Record<string, number>)[skin.unlockType] || 0
+      if (value < skin.unlockValue) continue
+      try {
+        await this.db.petSkinUnlock.create({
+          data: { id: genId(), userId, skinKey: skin.skinKey },
+        })
+        unlocked.push(skin.skinKey)
+        await this.addEvent(userId, 'skin_unlock', `解锁了新样子：${skin.name}`, {
+          skinKey: skin.skinKey,
+        })
+        pushUser(userId, 'pet.skin_unlock', { skinKey: skin.skinKey, name: skin.name })
+      } catch {
+        /* 唯一键并发冲突忽略 */
+      }
+    }
+    return unlocked
+  }
+
+  /* ---------- 聚合快照 ---------- */
+  async meSnapshot(userId: bigint, star?: { balance: number; todayUsed: number; limit: number }) {
+    const pet = await this.settleStamina(await this.requirePet(userId))
+    const wallet = await this.getWallet(userId)
+    const inventory = await this.getInventory(userId)
+    const configs = await this.getConfigs(['base', 'economy', 'travel', 'switch'])
+    const today = dayKey()
+    const [feedToday, bonds] = await Promise.all([
+      this.db.petFeedLog.count({ where: { ownerUserId: userId, feedDay: today } }),
+      this.bondList(userId),
+    ])
+    const { pending, nextCoinIn } = this.pendingCoins(wallet)
+    return {
+      pet: petView(pet),
+      wallet: walletView(wallet),
+      inventory,
+      items: PET_ITEMS.map(i => ({
+        ...i,
+        qty: (inventory.find(x => x.itemKey === i.itemKey) || { qty: 0 }).qty,
+      })),
+      buff: { bonds, limit: FRIEND_LIMIT, active: bonds.some(b => b.buffActive) },
+      pendingCoins: pending,
+      nextCoinIn,
+      feedToday,
+      feedLimit: Number((configs.base as Record<string, unknown>).feedDailyLimit) || 6,
+      staminaCap: staminaCapOf(pet.level),
+      config: configs,
+      star: star || null,
+    }
+  }
+}

@@ -568,6 +568,106 @@ const MENU_SEEDS: MenuSeed[] = [
     icon: 'Warning',
     sort: 6
   },
+  // ===== 星旅萌宠（pet）管理 =====
+  {
+    key: 'manage_pet',
+    parentKey: 'manage',
+    name: '星旅萌宠',
+    type: 1,
+    path: '',
+    icon: 'Star',
+    sort: 12
+  },
+  {
+    key: 'manage_pet_config',
+    parentKey: 'manage_pet',
+    name: '基础配置',
+    type: 2,
+    path: '/home/manageHomePage/pet/config',
+    permission: 'pet:config:manage',
+    icon: 'Setting',
+    sort: 1
+  },
+  {
+    key: 'manage_pet_travel',
+    parentKey: 'manage_pet',
+    name: '出游配置',
+    type: 2,
+    path: '/home/manageHomePage/pet/travel',
+    permission: 'pet:config:manage',
+    icon: 'Promotion',
+    sort: 2
+  },
+  {
+    key: 'manage_pet_economy',
+    parentKey: 'manage_pet',
+    name: '金币与兑换',
+    type: 2,
+    path: '/home/manageHomePage/pet/economy',
+    permission: 'pet:config:manage',
+    icon: 'Coin',
+    sort: 3
+  },
+  {
+    key: 'manage_pet_gomoku',
+    parentKey: 'manage_pet',
+    name: '五子棋配置',
+    type: 2,
+    path: '/home/manageHomePage/pet/gomoku',
+    permission: 'pet:config:manage',
+    icon: 'Grid',
+    sort: 4
+  },
+  {
+    key: 'manage_pet_skins',
+    parentKey: 'manage_pet',
+    name: '皮肤配置',
+    type: 2,
+    path: '/home/manageHomePage/pet/skins',
+    permission: 'pet:config:manage',
+    icon: 'Brush',
+    sort: 5
+  },
+  {
+    key: 'manage_pet_switch',
+    parentKey: 'manage_pet',
+    name: '模块开关',
+    type: 2,
+    path: '/home/manageHomePage/pet/switch',
+    permission: 'pet:config:manage',
+    icon: 'SwitchButton',
+    sort: 6
+  },
+  {
+    key: 'manage_pet_users',
+    parentKey: 'manage_pet',
+    name: '用户查询',
+    type: 2,
+    path: '/home/manageHomePage/pet/users',
+    permission: 'pet:user:view',
+    icon: 'User',
+    sort: 7
+  },
+  {
+    key: 'manage_pet_stats',
+    parentKey: 'manage_pet',
+    name: '数据统计',
+    type: 2,
+    path: '/home/manageHomePage/pet/stats',
+    permission: 'pet:stats:view',
+    icon: 'TrendCharts',
+    sort: 8
+  },
+  {
+    key: 'manage_pet_audit',
+    parentKey: 'manage_pet',
+    name: '内容审核',
+    type: 2,
+    path: '/home/manageHomePage/pet/audit',
+    permission: 'pet:content:audit',
+    icon: 'Warning',
+    sort: 9
+  },
   {
     key: 'manage_logs',
     parentKey: 'manage',

@@ -1,11 +1,12 @@
 /**
- * 趣局小游戏抽题：真话大冒险 / 你画我猜 / 瞎掰王 / 掷骰子
- * - 全部 200 裸回包，形状对齐小程序 mock（端点 #9-#12）
+ * 趣局小游戏抽题：真话大冒险 / 你画我猜 / 瞎掰王 / 掷骰子 / 小姐牌规则
+ * - 全部 200 裸回包，形状对齐小程序 mock（端点 #9-#13）
  */
 import { Injectable } from '@nestjs/common'
 import { createTodDealer } from './data/tod'
 import { DRAW_THEMES, pickDrawWord } from './data/draw-words'
 import { pickBluffPrompt } from './data/bluff-prompts'
+import { LADY_RULES, LADY_JOKERS } from './data/lady-rules'
 import { clampInt, gatherList, parseBodyList } from './party.util'
 
 const DEALER_CAP = 80
@@ -88,5 +89,13 @@ export class PartyGamesService {
       dices.push(1 + Math.floor(Math.random() * 6))
     }
     return { dices }
+  }
+
+  /** GET /games/lady/rules → {rules, jokers} 小姐牌规则表 */
+  ladyRules() {
+    return {
+      rules: LADY_RULES,
+      jokers: LADY_JOKERS,
+    }
   }
 }

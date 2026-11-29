@@ -1607,14 +1607,19 @@ model PartySession {
   penaltyMode  String    @map("penalty_mode") @db.VarChar(16) // drink/points
   penaltyText  String    @map("penalty_text") @db.VarChar(255) // 惩罚文案
   joker        Boolean   @default(false) @db.TinyInt // lady 54 张模式
-  status       String    @db.VarChar(16) // WAITING/PLAYING/SETTLING/CLOSED
+  status         String    @db.VarChar(16) // WAITING/PLAYING/SETTLING/CLOSED
   // 房间点位（PRD 4.2 附近查找）：开局时静默上报，拒绝定位授权则为 null（不参与附近查找）
-  latitude     Float?
-  longitude    Float?
-  createdAt    DateTime  @default(now()) @map("created_at")
-  startedAt    DateTime? @map("started_at")
-  closedAt     DateTime? @map("closed_at")
-  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at")
+  latitude       Float?
+  longitude      Float?
+  createdAt      DateTime  @default(now()) @map("created_at")
+  startedAt      DateTime? @map("started_at")
+  closedAt       DateTime? @map("closed_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+  // 房间生命周期自动销毁（性能回收）：
+  //   lastActivityAt — 上次产生流水的时刻（WS 消息 / 轮次推进 / hostAction）
+  //   allOfflineAt   — 所有玩家同时离线的时刻（任一玩家重上线会清空）
+  lastActivityAt DateTime? @map("last_activity_at")
+  allOfflineAt   DateTime? @map("all_offline_at")
 
   players      PartySessionPlayer[]
   roundRecords PartyRound[]
@@ -1623,6 +1628,8 @@ model PartySession {
   @@index([status], map: "idx_status")
   @@index([gameType], map: "idx_game_type")
   @@index([createdAt], map: "idx_created")
+  @@index([lastActivityAt], map: "idx_last_activity")
+  @@index([allOfflineAt], map: "idx_all_offline")
   @@map("party_session")
 }
 
@@ -1935,4 +1942,308 @@ model AssessmentEvent {
   @@index([userId], map: "idx_user")
   @@index([surveyId], map: "idx_survey")
   @@map("assessment_event")
+}
+
+/* ============================================================
+ * 星旅萌宠（pet）域
+ * 约定：业务主键 String(32)；user_id BigInt；日键 String(8) YYYYMMDD（Asia/Shanghai）
+ * 不建立 relation，跨表查询使用显式 where（与 party 域一致，避免改动 User 模型）
+ * ============================================================ */
+
+/// 宠物档案（每用户 1 只）
+model Pet {
+  id               String    @id @db.VarChar(32)
+  userId           BigInt    @unique @map("user_id") @db.UnsignedBigInt
+  species          String    @db.VarChar(8) // cat / dog
+  name             String    @db.VarChar(32)
+  skinKey          String    @default("") @map("skin_key") @db.VarChar(32)
+  level            Int       @default(1)
+  growth           Int       @default(0)
+  winPoints        Int       @default(0) @map("win_points")
+  stamina          Int       @default(100)
+  staminaUpdatedAt DateTime  @default(now()) @map("stamina_updated_at")
+  intimacy         Int       @default(0)
+  status           String    @default("idle") @db.VarChar(16) // idle / traveling
+  lastFeedAt       DateTime? @map("last_feed_at")
+  lastStrokeDay    String?   @map("last_stroke_day") @db.VarChar(8)
+  renameDay        String?   @map("rename_day") @db.VarChar(8)
+  adoptAt          DateTime  @default(now()) @map("adopt_at")
+  privacyVisit     Boolean   @default(true) @map("privacy_visit")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@map("pet")
+}
+
+/// 金币钱包（每用户 1 行）
+model PetWallet {
+  userId       BigInt    @id @map("user_id") @db.UnsignedBigInt
+  coins        Int       @default(0)
+  lastCollectAt DateTime @default(now()) @map("last_collect_at")
+  shieldUntil  DateTime? @map("shield_until")
+  critDay      String?   @map("crit_day") @db.VarChar(8)
+  critCount    Int       @default(0) @map("crit_count")
+  lotteryDay   String?   @map("lottery_day") @db.VarChar(8)
+  lotteryCount Int       @default(0) @map("lottery_count")
+  lotteryPity  Int       @default(0) @map("lottery_pity")
+  fishBuffDay  String?   @map("fish_buff_day") @db.VarChar(8)
+  airdropDay   String?   @map("airdrop_day") @db.VarChar(8)
+  exchangeDay  String?   @map("exchange_day") @db.VarChar(8)
+  exchangeStar Int       @default(0) @map("exchange_star")
+  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@map("pet_wallet")
+}
+
+/// 背包
+model PetInventory {
+  id        String   @id @db.VarChar(32)
+  userId    BigInt   @map("user_id") @db.UnsignedBigInt
+  itemKey   String   @map("item_key") @db.VarChar(32)
+  qty       Int      @default(0)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([userId, itemKey], map: "uk_user_item")
+  @@map("pet_inventory")
+}
+
+/// 投喂流水
+model PetFeedLog {
+  id           String   @id @db.VarChar(32)
+  petId        String   @map("pet_id") @db.VarChar(32)
+  ownerUserId  BigInt   @map("owner_user_id") @db.UnsignedBigInt
+  actorUserId  BigInt   @map("actor_user_id") @db.UnsignedBigInt
+  itemKey      String   @map("item_key") @db.VarChar(32)
+  coinCost     Int      @default(0) @map("coin_cost")
+  growthDelta  Int      @default(0) @map("growth_delta")
+  staminaDelta Int      @default(0) @map("stamina_delta")
+  intimacyDelta Int     @default(0) @map("intimacy_delta")
+  feedDay      String   @map("feed_day") @db.VarChar(8)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([ownerUserId, feedDay], map: "idx_owner_day")
+  @@index([actorUserId, feedDay], map: "idx_actor_day")
+  @@map("pet_feed_log")
+}
+
+/// 宠友互喂记录（同对用户同日唯一）
+model PetFriendFeed {
+  id         String   @id @db.VarChar(32)
+  fromUserId BigInt   @map("from_user_id") @db.UnsignedBigInt
+  toUserId   BigInt   @map("to_user_id") @db.UnsignedBigInt
+  feedDay    String   @map("feed_day") @db.VarChar(8)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([fromUserId, toUserId, feedDay], map: "uk_from_to_day")
+  @@index([toUserId, feedDay], map: "idx_to_day")
+  @@map("pet_friend_feed")
+}
+
+/// 结伴关系（user_a_id < user_b_id 规范化）
+model PetFriend {
+  id            String    @id @db.VarChar(32)
+  userAId       BigInt    @map("user_a_id") @db.UnsignedBigInt
+  userBId       BigInt    @map("user_b_id") @db.UnsignedBigInt
+  status        String    @default("streak") @db.VarChar(16) // streak / bonded / released
+  streakDays    Int       @default(0) @map("streak_days")
+  lastMutualDay String?   @map("last_mutual_day") @db.VarChar(8)
+  bondedAt      DateTime? @map("bonded_at")
+  buffDay       String?   @map("buff_day") @db.VarChar(8)
+  releasedAt    DateTime? @map("released_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([userAId, userBId], map: "uk_pair")
+  @@index([userBId], map: "idx_user_b")
+  @@map("pet_friend")
+}
+
+/// 串门 / 搞破坏记录
+model PetVisit {
+  id            String   @id @db.VarChar(32)
+  hostUserId    BigInt   @map("host_user_id") @db.UnsignedBigInt
+  visitorUserId BigInt   @map("visitor_user_id") @db.UnsignedBigInt
+  action        String   @db.VarChar(16) // visit / prank
+  outcomeKey    String   @default("") @map("outcome_key") @db.VarChar(32)
+  coinsDelta    Int      @default(0) @map("coins_delta")
+  growthDelta   Int      @default(0) @map("growth_delta")
+  cleaned       Boolean  @default(false)
+  visitDay      String   @map("visit_day") @db.VarChar(8)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([hostUserId, createdAt], map: "idx_host_created")
+  @@index([visitorUserId, visitDay], map: "idx_visitor_day")
+  @@map("pet_visit")
+}
+
+/// 金币账本
+model PetCoinLedger {
+  id           String   @id @db.VarChar(32)
+  userId       BigInt   @map("user_id") @db.UnsignedBigInt
+  delta        Int
+  balanceAfter Int      @map("balance_after")
+  source       String   @db.VarChar(32)
+  refId        String?  @map("ref_id") @db.VarChar(64)
+  remark       String   @default("") @db.VarChar(128)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt], map: "idx_user_created")
+  @@index([refId], map: "idx_ref")
+  @@map("pet_coin_ledger")
+}
+
+/// 出游
+model PetTravel {
+  id             String    @id @db.VarChar(32)
+  petId          String    @map("pet_id") @db.VarChar(32)
+  userId         BigInt    @map("user_id") @db.UnsignedBigInt
+  destinationKey String    @map("destination_key") @db.VarChar(32)
+  durationKey    String    @map("duration_key") @db.VarChar(16)
+  startedAt      DateTime  @map("started_at")
+  endsAt         DateTime  @map("ends_at")
+  status         String    @default("traveling") @db.VarChar(16) // traveling / finished / claimed
+  rewardJson     Json?     @map("reward_json")
+  postcardKey    String?   @map("postcard_key") @db.VarChar(32)
+  claimedAt      DateTime? @map("claimed_at")
+  claimType      String?   @map("claim_type") @db.VarChar(16)
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, createdAt], map: "idx_user_created")
+  @@index([status, endsAt], map: "idx_status_ends")
+  @@map("pet_travel")
+}
+
+/// 抽奖流水
+model PetLotteryLog {
+  id         String   @id @db.VarChar(32)
+  userId     BigInt   @map("user_id") @db.UnsignedBigInt
+  cost       Int      @default(50)
+  prizeType  String   @map("prize_type") @db.VarChar(16)
+  prizeValue Int      @default(0) @map("prize_value")
+  pityValue  Int      @default(0) @map("pity_value")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt], map: "idx_user_created")
+  @@map("pet_lottery_log")
+}
+
+/// 空投流水（每用户每日唯一）
+model PetAirdropLog {
+  id         String   @id @db.VarChar(32)
+  userId     BigInt   @map("user_id") @db.UnsignedBigInt
+  airdropDay String   @map("airdrop_day") @db.VarChar(8)
+  prizeJson  Json     @map("prize_json")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([userId, airdropDay], map: "uk_user_day")
+  @@map("pet_airdrop_log")
+}
+
+/// 五子棋对局
+model PetGomokuMatch {
+  id             String    @id @db.VarChar(32)
+  blackUserId    BigInt    @map("black_user_id") @db.UnsignedBigInt
+  whiteUserId    BigInt?   @map("white_user_id") @db.UnsignedBigInt
+  bet            Int       @default(10)
+  status         String    @default("waiting") @db.VarChar(16) // waiting / playing / finished / cancelled
+  boardJson      Json?     @map("board_json")
+  movesJson      Json?     @map("moves_json")
+  winnerUserId   BigInt?   @map("winner_user_id") @db.UnsignedBigInt
+  finishReason   String?   @map("finish_reason") @db.VarChar(32)
+  turnUserId     BigInt?   @map("turn_user_id") @db.UnsignedBigInt
+  turnStartedAt  DateTime? @map("turn_started_at")
+  blackTimeouts  Int       @default(0) @map("black_timeouts")
+  whiteTimeouts  Int       @default(0) @map("white_timeouts")
+  startedAt      DateTime? @map("started_at")
+  endedAt        DateTime? @map("ended_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@index([blackUserId, createdAt], map: "idx_black_created")
+  @@index([whiteUserId, createdAt], map: "idx_white_created")
+  @@index([status, bet], map: "idx_status_bet")
+  @@map("pet_gomoku_match")
+}
+
+/// 互动足迹
+model PetEventLog {
+  id          String   @id @db.VarChar(32)
+  userId      BigInt   @map("user_id") @db.UnsignedBigInt
+  type        String   @db.VarChar(32)
+  title       String   @db.VarChar(128)
+  payloadJson Json?    @map("payload_json")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt], map: "idx_user_created")
+  @@map("pet_event_log")
+}
+
+/// 皮肤字典
+model PetSkin {
+  id          String   @id @db.VarChar(32)
+  skinKey     String   @unique @map("skin_key") @db.VarChar(32)
+  species     String   @db.VarChar(8) // cat / dog / all
+  name        String   @db.VarChar(32)
+  unlockType  String   @map("unlock_type") @db.VarChar(32)
+  unlockValue Int      @default(0) @map("unlock_value")
+  assetKey    String   @default("") @map("asset_key") @db.VarChar(64)
+  copywriting String   @default("") @db.VarChar(255)
+  status      Int      @default(1) @db.TinyInt
+  sort        Int      @default(0)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("pet_skin")
+}
+
+/// 皮肤解锁
+model PetSkinUnlock {
+  id         String   @id @db.VarChar(32)
+  userId     BigInt   @map("user_id") @db.UnsignedBigInt
+  skinKey    String   @map("skin_key") @db.VarChar(32)
+  unlockedAt DateTime @default(now()) @map("unlocked_at")
+
+  @@unique([userId, skinKey], map: "uk_user_skin")
+  @@map("pet_skin_unlock")
+}
+
+/// 运营配置（group:key 扁平存储）
+model PetConfig {
+  key       String   @id @db.VarChar(64)
+  value     Json
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("pet_config")
+}
+
+/// 每日统计
+model PetDailyStat {
+  date          DateTime @id @db.Date
+  petUsers      Int      @default(0) @map("pet_users")
+  newAdoptions  Int      @default(0) @map("new_adoptions")
+  interactions  Int      @default(0)
+  coinProduce   Int      @default(0) @map("coin_produce")
+  coinConsume   Int      @default(0) @map("coin_consume")
+  gomokuMatches Int      @default(0) @map("gomoku_matches")
+  starExchange  Int      @default(0) @map("star_exchange")
+  coinFromStar  Int      @default(0) @map("coin_from_star")
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("pet_daily_stat")
+}
+
+/// 内容审核记录（争议宠物名）
+model PetAudit {
+  id        String   @id @db.VarChar(32)
+  userId    BigInt   @map("user_id") @db.UnsignedBigInt
+  petId     String   @map("pet_id") @db.VarChar(32)
+  type      String   @db.VarChar(32)
+  content   String   @db.VarChar(64)
+  status    String   @default("pending") @db.VarChar(16) // pending / approved / rejected
+  handledBy String?  @map("handled_by") @db.VarChar(64)
+  note      String?  @db.VarChar(255)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@index([status, createdAt], map: "idx_status_created")
+  @@map("pet_audit")
 }

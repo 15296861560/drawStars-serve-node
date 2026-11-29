@@ -43,6 +43,32 @@ export class PartySessionService {
     private readonly adminService: PartyAdminService
   ) {}
 
+  /* ---------- 内部：刷活动时间戳 + 清 allOfflineAt ---------- */
+  private async touchActivity(sessionId: string): Promise<void> {
+    await this.prisma.client.partySession.updateMany({
+      where: { id: sessionId, status: { in: ['WAITING', 'PLAYING', 'SETTLING'] } },
+      data: { lastActivityAt: new Date(), allOfflineAt: null },
+    })
+  }
+
+  /**
+   * 通用关闭会话（内部方法，供 hostAction('close') 与 CleanupService 共用）
+   * 会：置 status=CLOSED + closedAt，建纪念卡，广播 session.close，调用 gameService.onSessionClose
+   */
+  async closeSession(id: string, _reason = 'host'): Promise<PartySession | null> {
+    const session = await this.findSession(id)
+    if (!session || session.status === 'CLOSED') return session
+    const players = await this.playersOf(id)
+    const updated = await this.prisma.client.partySession.update({
+      where: { id },
+      data: { status: 'CLOSED', closedAt: new Date() },
+    })
+    await this.upsertCard(updated, players)
+    this.emit(id, 'session.close', () => ({}))
+    this.gameService.onSessionClose(id)
+    return updated
+  }
+
   /* ---------- 渲染 ---------- */
   private sortPlayers(players: PartySessionPlayer[]): PartySessionPlayer[] {
     return players.slice().sort((a, b) => {
@@ -219,6 +245,7 @@ export class PartySessionService {
         penaltyText,
         joker,
         status: 'WAITING',
+        lastActivityAt: new Date(),
         ...(location ? { latitude: location.latitude, longitude: location.longitude } : {}),
       },
     })
@@ -271,6 +298,7 @@ export class PartySessionService {
       const data: { online: boolean; name?: string } = { online: true }
       if (name && name !== existing.name) data.name = name
       await this.prisma.client.partySessionPlayer.update({ where: uniqueWhere, data })
+      await this.touchActivity(id)
       return this.renderedAfterChange(id, viewerKey)
     }
 
@@ -293,6 +321,7 @@ export class PartySessionService {
         joinedRound: Math.max(1, session.currentRound || 1),
       },
     })
+    await this.touchActivity(id)
     await this.broadcastPlayers(id)
     return this.renderedAfterChange(id, viewerKey)
   }
@@ -305,6 +334,7 @@ export class PartySessionService {
       where: { sessionId: id, clientKey: viewerKey },
       data: { ready: !!(body && body.ready), online: true },
     })
+    await this.touchActivity(id)
     await this.broadcastPlayers(id)
     return this.renderedAfterChange(id, viewerKey)
   }
@@ -332,6 +362,8 @@ export class PartySessionService {
           where: { id },
           data: { status: 'PLAYING', startedAt: new Date(), currentRound },
         })
+        // 开局视为强活动信号，重置时间戳（onSessionStart 也会做一次，幂等无害）
+        await this.touchActivity(id)
         this.emit(id, 'session.start', () => ({
           sessionId: id,
           code: updated.code,
@@ -348,6 +380,7 @@ export class PartySessionService {
           where: { sessionId: id, clientKey: targetKey },
         })
         if (done.count > 0) {
+          await this.touchActivity(id)
           this.emit(id, 'session.kick', viewerKey0 => ({
             targetId: viewerKey0 === targetKey ? 'u_me' : targetKey,
           }))
@@ -360,6 +393,7 @@ export class PartySessionService {
           where: { sessionId: id, clientKey: targetKey },
           data: { absent: true },
         })
+        await this.touchActivity(id)
         await this.broadcastPlayers(id)
         break
       }
@@ -368,20 +402,14 @@ export class PartySessionService {
           where: { sessionId: id, clientKey: targetKey },
           data: { absent: false },
         })
+        await this.touchActivity(id)
         await this.broadcastPlayers(id)
         break
       }
       case 'close': {
-        const players = await this.playersOf(id)
-        const updated = await this.prisma.client.partySession.update({
-          where: { id },
-          data: { status: 'CLOSED', closedAt: new Date() },
-        })
-        await this.upsertCard(updated, players)
-        this.emit(id, 'session.close', () => ({}))
-        // 级联清场：策略运行时与 WS 缓存回收
-        this.gameService.onSessionClose(id)
-        return this.renderSession(updated, players, viewerKey)
+        const updated = await this.closeSession(id, 'host')
+        if (updated) return this.renderSession(updated, await this.playersOf(id), viewerKey)
+        break
       }
       default:
         break

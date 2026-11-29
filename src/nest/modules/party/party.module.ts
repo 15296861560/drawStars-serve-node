@@ -2,6 +2,7 @@
  * 趣局模块：auth 登录（0 号端点）+ 18 端点
  * （session #1-8 / games #9-12 / profile #17-18 / tasks #19-21 / rank #22；wish #13-16 已下线勿恢复）
  * + Admin 域（PRD 7.1.4：questions/wordbank/themes/game-config/sessions/stats/reports）
+ * + 生命周期清理（PartyCleanupService：@Cron 每 5 分钟扫三条自动销毁规则）
  * - 无额外 imports：PrismaModule @Global、data 复制件为纯函数数据源
  * - PartyAuthService / TasksService / RankService 依赖 PartyProfileService（先声明）
  */
@@ -10,6 +11,7 @@ import { PartyAuthController } from './party.auth.controller'
 import { PartyAuthService } from './party.auth.service'
 import { PartyAdminController } from './party.admin.controller'
 import { PartyAdminService } from './party.admin.service'
+import { PartyCleanupService } from './party.cleanup.service'
 import { PartyContentController } from './party.content.controller'
 import { PartyContentService } from './party.content.service'
 import { PartyGamesController } from './party.games.controller'
@@ -45,6 +47,7 @@ import { PartyTasksService } from './party.tasks.service'
     PartyAdminService,
     PartyContentService, // UGC 治理：msgSecCheck + 举报
     PartyAuthService,
+    PartyCleanupService, // 生命周期自动清理（@Cron 每 5 分钟扫 R1/R2/R3 规则）
   ],
 })
 export class PartyModule {}
