@@ -71,7 +71,7 @@ export class PetCoreService {
   }
 
   async requireIdlePet(userId: bigint): Promise<Pet> {
-    const pet = await this.settleStamina(await this.requirePet(userId))
+    const pet = await this.settleTravel(await this.settleStamina(await this.requirePet(userId)))
     if (pet.status === 'traveling') {
       throw new PetException(PET_CODES.TRAVELING, '宠物正在出游，先等它回来吧')
     }
@@ -202,6 +202,28 @@ export class PetCoreService {
     return this.db.pet.update({
       where: { id: pet.id },
       data: { stamina, staminaUpdatedAt: new Date(base) },
+    })
+  }
+
+  /* ---------- 出游状态（惰性结算） ---------- */
+  /**
+   * 出游到期惰性结算：到期后宠物回家变 returned（待领取包裹），
+   * 无进行中出游记录时兜底回 idle，避免状态永久卡在 traveling
+   */
+  async settleTravel(pet: Pet): Promise<Pet> {
+    if (pet.status !== 'traveling') return pet
+    const row = await this.db.petTravel.findFirst({
+      where: { userId: pet.userId, status: { in: ['traveling', 'finished'] } },
+      orderBy: { createdAt: 'desc' },
+    })
+    const ended = !row || new Date(row.endsAt).getTime() <= Date.now()
+    if (!ended) return pet
+    if (row && row.status === 'traveling') {
+      await this.db.petTravel.update({ where: { id: row.id }, data: { status: 'finished' } })
+    }
+    return this.db.pet.update({
+      where: { id: pet.id },
+      data: { status: row ? 'returned' : 'idle' },
     })
   }
 
@@ -383,7 +405,7 @@ export class PetCoreService {
 
   /* ---------- 聚合快照 ---------- */
   async meSnapshot(userId: bigint, star?: { balance: number; todayUsed: number; limit: number }) {
-    const pet = await this.settleStamina(await this.requirePet(userId))
+    const pet = await this.settleTravel(await this.settleStamina(await this.requirePet(userId)))
     const wallet = await this.getWallet(userId)
     const inventory = await this.getInventory(userId)
     const configs = await this.getConfigs(['base', 'economy', 'travel', 'switch'])

@@ -1963,7 +1963,7 @@ model Pet {
   stamina          Int       @default(100)
   staminaUpdatedAt DateTime  @default(now()) @map("stamina_updated_at")
   intimacy         Int       @default(0)
-  status           String    @default("idle") @db.VarChar(16) // idle / traveling
+  status           String    @default("idle") @db.VarChar(16) // idle / traveling / returned（已归来待领取）
   lastFeedAt       DateTime? @map("last_feed_at")
   lastStrokeDay    String?   @map("last_stroke_day") @db.VarChar(8)
   renameDay        String?   @map("rename_day") @db.VarChar(8)

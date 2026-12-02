@@ -83,6 +83,9 @@ export class PetTravelService {
       throw new PetException(PET_CODES.MODULE_OFF, '出游功能暂未开放')
     }
     const pet = await this.core.requireIdlePet(userId)
+    if (pet.status === 'returned') {
+      throw new PetException(PET_CODES.TRAVEL_UNCLAIMED, '上次的旅行包裹还没领取，先收下再出发')
+    }
     const destinationKey = String(body.destinationKey || '')
     const durationKey = String(body.durationKey || '')
     const options = await this.options()
@@ -128,6 +131,8 @@ export class PetTravelService {
 
   async list(auth: Record<string, unknown>) {
     const userId = this.core.uidOf(auth)
+    // 先惰性结算到期的出游（petTravel → finished、pet → returned），保证状态即时归位
+    await this.core.settleTravel(await this.core.requirePet(userId))
     const now = Date.now()
     const rows = await this.core.db.petTravel.findMany({
       where: { userId },
