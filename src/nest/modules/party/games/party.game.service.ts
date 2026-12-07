@@ -18,8 +18,10 @@ import { LadyStrategy } from './lady.strategy'
 import { BluffStrategy } from './bluff.strategy'
 import { DiceStrategy } from './dice.strategy'
 import { TodStrategy } from './tod.strategy'
+import { UndercoverStrategy } from './undercover.strategy'
 import { GAME_STRATEGIES, registerGameStrategy } from './party.strategy'
 import type { GameWsEvent } from './party.strategy'
+import { PartyContentService } from '../party.content.service'
 
 const SESSION_CACHE_TTL_MS = 3000
 const SESSION_CACHE_CAP = 200
@@ -39,9 +41,14 @@ export class PartyGameService implements PartyWsGateway {
   /** sessionId → 上次 WS 活动刷库时间戳（节流） */
   private readonly lastActivityFlush = new Map<string, number>()
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly contentService: PartyContentService,
+  ) {
     // 运行时注册策略实例（REGISTRY 顶层仅定义 Map，规避模块顶层求值时序）
     registerGameStrategy('draw', new DrawStrategy(prisma))
+    // 闲桌派对 · 派对卧底：服务端权威状态机，描述文本走 mg 凭证内容安全
+    registerGameStrategy('undercover', new UndercoverStrategy(prisma, contentService))
     // tod：无服务端状态机的事件直通广播（pick / answer 注入 viewerKey 后原样回频道）
     registerGameStrategy('tod', new TodStrategy())
     // lady / bluff / dice：同范式事件直通（各自轻校验，注入 actorId 后回频道）

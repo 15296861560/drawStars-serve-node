@@ -21,6 +21,16 @@ const GAMES = [
     tip: '实时画布',
   },
   {
+    // 闲桌派对 · 派对卧底：服务端权威策略见 games/undercover.strategy.ts
+    // collect / workshop 待对应策略实现后再注册进 GAME_MAP（避免 start 时无策略报错）
+    key: 'undercover',
+    name: '派对卧底',
+    emoji: '🕵️',
+    oneLine: '相近词语里揪出卧底',
+    offline: false,
+    tip: '推理投票',
+  },
+  {
     key: 'lady',
     name: '小姐牌',
     emoji: '🎴',

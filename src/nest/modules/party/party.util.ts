@@ -210,7 +210,7 @@ export function gatherList(query: Record<string, unknown>, key: string): string[
 }
 
 /* ---------- party 常量 / 渲染纯函数 ---------- */
-export const DEFAULT_ROUNDS: Record<string, number> = { tod: 8, draw: 5, lady: 0, bluff: 5, dice: 0 }
+export const DEFAULT_ROUNDS: Record<string, number> = { tod: 8, draw: 5, lady: 0, bluff: 5, dice: 0, undercover: 0 }
 
 export const MVP_BADGES: Record<string, string> = {
   tod: '温柔到心动的星',

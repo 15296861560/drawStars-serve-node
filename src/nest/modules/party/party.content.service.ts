@@ -3,8 +3,10 @@
  * - msgSecCheck：对接微信 wxa/msg_sec_check，文本内容安全检测
  * - report：用户侧举报写入 party_report 表（pending 状态，运营后台审核闭环）
  *
- * WeChat access_token 缓存在 Redis（key=party:wx_access_token，TTL 7000s），
+ * WeChat access_token 缓存在 Redis（按 channel 分 key：party:wx_access_token:<mp|mg>，TTL 7000s），
  * 避免每次审核都拉 token；凭证缺失 / 微信接口失败时降级放行（不阻断体验）。
+ * 按 channel 取凭证是因为 access_token 与 AppID 绑定：小游戏（mg）描述文本审核必须用小游戏凭证，
+ * 否则 token 与小游戏不匹配会报错（降级放行，但正确性依赖正确 channel）。
  */
 import { Injectable } from '@nestjs/common'
 import axios from 'axios'
@@ -13,7 +15,7 @@ import wechatProvider from '../../../public/provider/oauth/wechatProvider'
 import { PrismaService } from '../../prisma/prisma.service'
 import { genId } from './party.util'
 
-const TOKEN_KEY = 'party:wx_access_token'
+const tokenKey = (channel: string) => 'party:wx_access_token:' + channel
 const TOKEN_TTL = 7000 // 微信 7200s 过期，提前 200s 刷新
 const WX_API_TIMEOUT = 5000
 
@@ -30,13 +32,14 @@ export class PartyContentService {
 
   /* ---------- 内容安全检测（wxa/msg_sec_check） ---------- */
 
-  /** 获取微信 access_token（Redis 缓存）；凭证缺失 / 拉取失败返回空串 */
-  private async getAccessToken(): Promise<string> {
+  /** 获取微信 access_token（Redis 缓存，按 channel 分 key）；凭证缺失 / 拉取失败返回空串 */
+  private async getAccessToken(channel: 'mp' | 'mg' = 'mp'): Promise<string> {
     try {
-      const cached = await redisClient.get(TOKEN_KEY).catch(() => null)
+      const key = tokenKey(channel)
+      const cached = await redisClient.get(key).catch(() => null)
       if (cached) return cached
 
-      const { appId, secret } = await wechatProvider.getConfig('mp')
+      const { appId, secret } = await wechatProvider.getConfig(channel)
       const res = await axios.get('https://api.weixin.qq.com/cgi-bin/token', {
         params: {
           grant_type: 'client_credential',
@@ -48,8 +51,8 @@ export class PartyContentService {
       const data = (res.data || {}) as { access_token?: string; expires_in?: number; errcode?: number }
       if (!data.access_token || data.errcode) return ''
 
-      await redisClient.set(TOKEN_KEY, data.access_token).catch(() => {})
-      await redisClient.expire(TOKEN_KEY, TOKEN_TTL).catch(() => {})
+      await redisClient.set(key, data.access_token).catch(() => {})
+      await redisClient.expire(key, TOKEN_TTL).catch(() => {})
       return data.access_token
     } catch {
       return ''
@@ -58,18 +61,23 @@ export class PartyContentService {
 
   /**
    * 文本安全检测
+   * @param channel 凭证通道：mp=小程序（默认，兼容存量调用方），mg=小游戏
    * @returns { pass: boolean, label?: string }
    *  - 微信返回 errcode=0 → pass:true
    *  - 微信返回 87014（内容违规）→ pass:false, label:'risky'
    *  - 凭证缺失 / 接口异常 → pass:true（降级放行，不阻断体验）
    */
-  async msgSecCheck(text: string, scene?: string): Promise<{ pass: boolean; label?: string }> {
+  async msgSecCheck(
+    text: string,
+    scene?: string,
+    channel: 'mp' | 'mg' = 'mp'
+  ): Promise<{ pass: boolean; label?: string }> {
     const content = String(text || '').trim()
     if (!content) return { pass: true }
     // 超长文本截断（msg_sec_check 上限 500KB，这里保守到 1000 字符）
     const payload = content.slice(0, 1000)
 
-    const token = await this.getAccessToken()
+    const token = await this.getAccessToken(channel)
     if (!token) return { pass: true } // 凭证未配置 → 放行
 
     try {

@@ -34,6 +34,11 @@ const GAME_KEYS = Object.keys(GAME_MAP as Record<string, unknown>)
 const SETTLE_CAP_PER_GAME = 60
 const SETTLE_CAP_PER_DAY = 100
 
+/** 各玩法人数上下限（PRD：派对卧底 4–12 人；其余沿用 2–8） */
+const PLAYER_LIMITS: Record<string, { min: number; max: number }> = {
+  undercover: { min: 4, max: 12 },
+}
+
 @Injectable()
 export class PartySessionService {
   constructor(
@@ -211,7 +216,8 @@ export class PartySessionService {
     const defRounds = DEFAULT_ROUNDS[gameType] != null ? DEFAULT_ROUNDS[gameType] : 5
     const rounds =
       src.rounds != null ? clampInt(src.rounds, 0, 99, defRounds) : defRounds
-    const playerLimit = clampInt(src.playerLimit, 2, 8, 4)
+    const limitCfg = PLAYER_LIMITS[gameType] || { min: 2, max: 8 }
+    const playerLimit = clampInt(src.playerLimit, limitCfg.min, limitCfg.max, 4)
     const penaltyRaw =
       (src.penalty && src.penalty.text) || src.penaltyText || PENALTY_DEFAULT
     const penaltyText = String(penaltyRaw).slice(0, 255)

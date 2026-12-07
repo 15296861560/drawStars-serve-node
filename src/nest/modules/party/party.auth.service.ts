@@ -29,14 +29,18 @@ export class PartyAuthService {
   constructor(private readonly profileService: PartyProfileService) {}
 
   /** deviceKey：客户端 x-ds-device-key 解出的 dk_<key> 设备键（游客期数据挂载键），缺省为空串 */
-  async login(body: { code?: unknown }, deviceKey: string) {
+  async login(body: { code?: unknown; channel?: unknown }, deviceKey: string) {
     const code = String((body && body.code) || '').trim()
     if (!code) throw new BadRequestException('缺少 wx.login code')
 
-    // code 换 openid（复用 wechatProvider：小程序 channel=mp；凭证在 app_info.wechat_mp）
+    // channel 白名单：mp=小程序（默认，兼容存量调用方），mg=小游戏（闲桌派对独立凭证 wechat_mg）
+    const rawChannel = String((body && body.channel) || '').trim()
+    const channel: 'mp' | 'mg' = rawChannel === 'mg' ? 'mg' : 'mp'
+
+    // code 换 openid（复用 wechatProvider，按 channel 路由到对应 AppSecret）
     let openid = ''
     try {
-      const session = await wechatProvider.codeToSession(code, 'mp')
+      const session = await wechatProvider.codeToSession(code, channel)
       openid = session.openid
     } catch (e) {
       throw upstreamFail(e)
