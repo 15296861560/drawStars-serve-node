@@ -164,6 +164,9 @@ model Notice {
   type       String? @default("rich") @db.VarChar(32)
   icon       String? @db.VarChar(255)
   status     String? @default("draft") @db.VarChar(32)
+  // 发送渠道（可多选，逗号分隔）：mp=小程序 mg=小游戏 pc=PC端 all=全部渠道；
+  // 公开列表按渠道过滤：channels 含 all 或含请求渠道即对该渠道可见
+  channels   String? @db.VarChar(255)
   createTime BigInt? @map("create_time")
   updateTime BigInt? @map("update_time")
 

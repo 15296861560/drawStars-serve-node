@@ -14,6 +14,7 @@ import { AppManageController } from './app-manage.controller'
 import { AppManageService } from './app-manage.service'
 import { NoticeManageController } from './notice-manage.controller'
 import { NoticeManageService } from './notice-manage.service'
+import { NoticePublicController } from './notice-public.controller'
 import { MobileModule } from '../mobile/mobile.module'
 
 @Module({
@@ -30,7 +31,8 @@ import { MobileModule } from '../mobile/mobile.module'
     PayController,
     ControllerController,
     AppManageController,
-    NoticeManageController
+    NoticeManageController,
+    NoticePublicController
   ],
   providers: [ControllerService, AppManageService, NoticeManageService]
 })
