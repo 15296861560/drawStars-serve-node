@@ -18,6 +18,13 @@ import {
 } from './ai-assistant.data-query.service'
 import { AiAssistantBaiduService } from './ai-assistant.baidu.service'
 import type { ParsedUploadFile } from './ai-assistant.file.service'
+import { RbacService } from '../rbac/rbac.service'
+import { AiSkillRegistry } from './skills/ai-skill.registry'
+import type {
+  AiSkill,
+  AiSkillAuth,
+  AiSkillReply
+} from './skills/ai-skill.types'
 
 export interface ChatExtras {
   fileMeta?: ParsedUploadFile
@@ -30,7 +37,9 @@ export class AiAssistantService {
     private readonly repo: AiAssistantRepository,
     private readonly llm: AiAssistantLlmService,
     private readonly baidu: AiAssistantBaiduService,
-    private readonly dataQuery: AiAssistantDataQueryService
+    private readonly dataQuery: AiAssistantDataQueryService,
+    private readonly rbac: RbacService,
+    private readonly skills: AiSkillRegistry
   ) {}
 
   /** 从会话主键还原问数身份（guest 无 uid，问数管道内统一拦截） */
@@ -40,8 +49,118 @@ export class AiAssistantService {
       : undefined
   }
 
+  /** 技能执行身份：uid + RBAC 权限快照（未登录返回 null） */
+  private async resolveSkillAuth(userKey: string): Promise<AiSkillAuth | null> {
+    const uid = userKey.startsWith('user:') ? userKey.slice('user:'.length) : ''
+    if (!uid || !/^\d+$/.test(uid)) return null
+    try {
+      const { roleCodes, permissions } =
+        await this.rbac.getUserRoleAndPermissions(Number(uid))
+      return { uid, roleCodes, permissions }
+    } catch (error) {
+      console.error('[ai-assistant] 技能权限加载失败:', error)
+      return { uid, roleCodes: [], permissions: [] }
+    }
+  }
+
+  /**
+   * 执行命中的 AI 技能：把技能工具交给 LLM 自主调用（function calling），
+   * 工具执行前再次校验权限；过程文案通过 onProgress 输出。
+   */
+  private async runSkillReply(
+    userKey: string,
+    conversationId: string,
+    userText: string,
+    history: AiMessage[],
+    skills: AiSkill[],
+    onProgress?: (text: string) => void
+  ): Promise<AiSkillReply> {
+    const skill = skills[0]
+    const mkReply = (
+      content: string,
+      payload?: Record<string, unknown>
+    ): AiSkillReply => ({
+      conversationId,
+      role: 'assistant',
+      type: 'rich',
+      content,
+      capabilityId: skill.id,
+      ...(payload ? { payload } : {})
+    })
+
+    const auth = await this.resolveSkillAuth(userKey)
+    if (!auth) {
+      return mkReply('<p>请先登录后再通过 AI 助手配置菜单。</p>')
+    }
+
+    const tools = this.skills.authorizedTools(skills, auth)
+    if (!tools.length) {
+      return mkReply(
+        '<p>你没有菜单配置相关权限（system:menu:list / create / update / delete），请联系管理员开通。</p>'
+      )
+    }
+
+    if (!(await this.llm.isEnabled())) {
+      return mkReply(
+        '<p>菜单配置技能需要先配置大模型（app_info 中 openai 的 API Key），当前无法执行。</p>'
+      )
+    }
+
+    onProgress?.('正在解析菜单配置指令…')
+    const result = await this.llm.chatWithTools(
+      userText,
+      history,
+      tools.map(tool => ({
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters
+      })),
+      async (name, args) => {
+        const tool = this.skills.findTool(skills, name)
+        if (!tool) {
+          return JSON.stringify({ ok: false, error: `未知工具：${name}` })
+        }
+        if (!this.skills.hasPermission(tool, auth)) {
+          return JSON.stringify({ ok: false, error: '无操作权限' })
+        }
+        try {
+          const data = await tool.execute(args, {
+            conversationId,
+            auth,
+            onProgress
+          })
+          return JSON.stringify({ ok: true, data })
+        } catch (error) {
+          return JSON.stringify({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error)
+          })
+        }
+      },
+      {
+        systemPromptAppend: this.skills.promptHint(skills),
+        onToolCall: name => {
+          const tool = this.skills.findTool(skills, name)
+          onProgress?.(`正在执行技能工具：${tool?.label || name}…`)
+        }
+      }
+    )
+
+    const payload = { skillId: skill.id, tools: result.usedTools }
+    const text = result.text.trim()
+    if (!text) {
+      const reason = result.error
+        ? '请确认大模型服务可用且支持工具调用后重试。'
+        : '模型未返回结果，请稍后重试。'
+      return mkReply(`<p>菜单配置技能执行未完成：${reason}</p>`, payload)
+    }
+    return mkReply(this.formatLlmHtml(text), payload)
+  }
+
   // token 解析注入的是 request.auth.uid（TokenPayload.uid），兼容历史 userId 形态
-  userKey(auth?: { userId?: string | number; uid?: string | number } | null): string {
+  userKey(
+    auth?: { userId?: string | number; uid?: string | number } | null
+  ): string {
     const userId = auth?.userId ?? auth?.uid
     if (userId != null) return `user:${userId}`
     return 'guest'
@@ -143,6 +262,18 @@ export class AiAssistantService {
     )
 
     if (capability) return capability
+
+    // AI 技能优先于数据问数：避免「查询菜单」等指令被问数意图词劫持
+    const skills = extras?.fileMeta ? [] : this.skills.match(userText)
+    if (skills.length) {
+      return this.runSkillReply(
+        userKey,
+        conversationId,
+        userText,
+        history,
+        skills
+      )
+    }
 
     if (!extras?.fileMeta && this.dataQuery.isQueryIntent(userText)) {
       const { reply } = await this.dataQuery.run({
@@ -302,10 +433,34 @@ export class AiAssistantService {
 
       let fullText = ''
       let assistantBase: Omit<AiMessage, 'id' | 'createdAt'>
+      const skills = extras?.fileMeta ? [] : this.skills.match(body.content)
 
       if (capability) {
         assistantBase = capability
         fullText = capability.content
+        this.writeSse(res, 'delta', { content: fullText })
+      } else if (skills.length) {
+        // AI 技能分支：过程文案走 thinkingDelta，最终一次性 delta
+        this.writeSse(res, 'thinkingStart', {})
+        let skillThinking = ''
+        assistantBase = await this.runSkillReply(
+          userKey,
+          conversationId,
+          body.content,
+          history,
+          skills,
+          text => {
+            skillThinking += `${text}\n`
+            this.writeSse(res, 'thinkingDelta', { content: `${text}\n` })
+          }
+        )
+        if (skillThinking.trim()) {
+          assistantBase.payload = {
+            ...(assistantBase.payload || {}),
+            thinking: skillThinking.trim()
+          }
+        }
+        fullText = assistantBase.content
         this.writeSse(res, 'delta', { content: fullText })
       } else if (
         !extras?.fileMeta &&

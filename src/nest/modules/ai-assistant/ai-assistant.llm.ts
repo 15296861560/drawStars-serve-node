@@ -4,6 +4,7 @@ import {
   AIMessage,
   HumanMessage,
   SystemMessage,
+  ToolMessage,
   type BaseMessage
 } from '@langchain/core/messages'
 import type { AiMessage } from './ai-assistant.types'
@@ -16,6 +17,30 @@ export type LlmStreamChunk = {
   kind: 'thinking' | 'answer'
   text: string
 }
+
+/** LLM 可调用的工具定义（OpenAI function calling 形态） */
+export interface LlmToolDefinition {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+
+export interface LlmToolRunOptions {
+  /** 追加到系统提示词后的技能说明 */
+  systemPromptAppend?: string
+  onToolCall?: (name: string, args: Record<string, unknown>) => void
+}
+
+export interface LlmToolRunResult {
+  text: string
+  usedTools: string[]
+  error?: string
+}
+
+/** 工具调用最大轮次（防止模型循环调用） */
+const MAX_TOOL_ROUNDS = 5
+/** 单次工具结果回填 LLM 的最大字符数 */
+const MAX_TOOL_OUTPUT_CHARS = 12_000
 
 @Injectable()
 export class AiAssistantLlmService {
@@ -171,6 +196,96 @@ export class AiAssistantLlmService {
     } catch (error) {
       console.error('[ai-assistant] NL2SQL error:', this.formatError(error))
       return ''
+    }
+  }
+
+  /**
+   * 带工具的对话（AI 技能）：模型按需发起 function calling，
+   * 由 executeTool 执行后回填结果，循环直到模型给出最终回复。
+   */
+  async chatWithTools(
+    userText: string,
+    history: AiMessage[],
+    tools: LlmToolDefinition[],
+    executeTool: (
+      name: string,
+      args: Record<string, unknown>
+    ) => Promise<string>,
+    opts: LlmToolRunOptions = {}
+  ): Promise<LlmToolRunResult> {
+    const cfg = await this.aiConfig.getLlmConfig()
+    if (!cfg.apiKey || !tools.length) return { text: '', usedTools: [] }
+
+    const model = this.createModel(cfg)
+    if (typeof model.bindTools !== 'function') {
+      return { text: '', usedTools: [], error: 'model does not support tools' }
+    }
+    const boundModel = model.bindTools(
+      tools.map(tool => ({
+        type: 'function',
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters
+        }
+      }))
+    )
+
+    const systemPrompt = opts.systemPromptAppend
+      ? `${cfg.systemPrompt}\n\n${opts.systemPromptAppend}`
+      : cfg.systemPrompt
+    const messages: BaseMessage[] = [
+      new SystemMessage(systemPrompt),
+      ...this.historyToMessages(history),
+      new HumanMessage(userText)
+    ]
+
+    const usedTools: string[] = []
+    try {
+      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        const response = await boundModel.invoke(messages)
+        const toolCalls = (response as AIMessage).tool_calls || []
+        if (!toolCalls.length) {
+          return { text: this.extractText(response.content), usedTools }
+        }
+        messages.push(response)
+        for (let index = 0; index < toolCalls.length; index++) {
+          const call = toolCalls[index]
+          const callId = call.id || `call_${round}_${index}`
+          const args = (call.args || {}) as Record<string, unknown>
+          usedTools.push(call.name)
+          opts.onToolCall?.(call.name, args)
+          let output: string
+          try {
+            output = await executeTool(call.name, args)
+          } catch (error) {
+            output = JSON.stringify({
+              ok: false,
+              error: this.formatError(error)
+            })
+          }
+          messages.push(
+            new ToolMessage({
+              content: output.slice(0, MAX_TOOL_OUTPUT_CHARS),
+              tool_call_id: callId,
+              name: call.name
+            })
+          )
+        }
+      }
+
+      // 超过最大轮次：基于已执行结果收尾，不再提供工具
+      const finalResponse = await model.invoke([
+        ...messages,
+        new HumanMessage(
+          '请基于以上工具执行结果，用简洁中文直接回复用户，不要再调用工具。'
+        )
+      ])
+      return { text: this.extractText(finalResponse.content), usedTools }
+    } catch (error) {
+      const message = this.formatError(error)
+      console.error('[ai-assistant] LLM tool call error:', message)
+      return { text: '', usedTools, error: message }
     }
   }
 

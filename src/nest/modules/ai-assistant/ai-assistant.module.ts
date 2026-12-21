@@ -10,6 +10,8 @@ import { AiAssistantBaiduService } from './ai-assistant.baidu.service'
 import { AiAssistantFileService } from './ai-assistant.file.service'
 import { AiAssistantConfigService } from './ai-assistant.config.service'
 import { AiAssistantDataQueryService } from './ai-assistant.data-query.service'
+import { AiSkillRegistry } from './skills/ai-skill.registry'
+import { MenuConfigSkill } from './skills/menu-config.skill'
 
 @Module({
   imports: [PrismaModule, RbacModule],
@@ -21,7 +23,9 @@ import { AiAssistantDataQueryService } from './ai-assistant.data-query.service'
     AiAssistantRepository,
     AiAssistantBaiduService,
     AiAssistantFileService,
-    AiAssistantDataQueryService
+    AiAssistantDataQueryService,
+    MenuConfigSkill,
+    AiSkillRegistry
   ]
 })
 export class AiAssistantModule {}
