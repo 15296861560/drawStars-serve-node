@@ -568,15 +568,15 @@ const MENU_SEEDS: MenuSeed[] = [
     icon: 'Warning',
     sort: 6
   },
-  // ===== 星旅萌宠（pet）管理 =====
+  // ===== 星旅萌宠（pet）管理：挂在拾星趣局下 =====
   {
     key: 'manage_pet',
-    parentKey: 'manage',
+    parentKey: 'manage_party',
     name: '星旅萌宠',
     type: 1,
     path: '',
     icon: 'Star',
-    sort: 12
+    sort: 7
   },
   {
     key: 'manage_pet_config',
@@ -1391,7 +1391,7 @@ async function upsertMenus() {
     const parentId = m.parentKey
       ? (keyToId.get(m.parentKey) ?? BigInt(0))
       : BigInt(0)
-    const existing = await prisma.sysMenu.findFirst({
+    let existing = await prisma.sysMenu.findFirst({
       where: {
         name: m.name,
         parentId,
@@ -1400,6 +1400,18 @@ async function upsertMenus() {
         ...(m.permission ? { permission: m.permission } : {})
       }
     })
+    // 父节点调整（如 星旅萌宠 挂到 拾星趣局 下）：按同名同结构唯一命中旧菜单时直接迁移，避免重复创建
+    if (!existing) {
+      const candidates = await prisma.sysMenu.findMany({
+        where: {
+          name: m.name,
+          type: m.type,
+          ...(m.path ? { path: m.path } : {}),
+          ...(m.permission ? { permission: m.permission } : {})
+        }
+      })
+      if (candidates.length === 1) existing = candidates[0]
+    }
 
     let row
     const client = m.client || (m.key.startsWith('mobile_') ? 'mobile' : 'pc')
