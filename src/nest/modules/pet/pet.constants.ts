@@ -137,14 +137,26 @@ export const LOTTERY_DAILY_LIMIT = 10
 export const LOTTERY_PITY_LIMIT = 10
 export const LOTTERY_PITY_TARGET = 100
 
-/** 空投奖池（概率合计 100） */
+/** 兑换券虚拟道具键（空投固定奖励发放到背包） */
+export const VOUCHER_ITEM_KEY = 'voucher'
+export const VOUCHER_ITEM_NAME = '兑换券'
+
+/** 空投发放方式：pool 奖池随机（每日限量发完即止）/ fixed 指定固定奖励 */
+export const AIRDROP_MODE_POOL = 'pool'
+export const AIRDROP_MODE_FIXED = 'fixed'
+export const AIRDROP_FIXED_TYPES = ['coin', 'item', 'voucher'] as const
+
+/** 空投奖池（概率合计 100；stock 为每日限量，0 表示不限量） */
 export const AIRDROP_PRIZES = [
-  { key: 'coin_20', name: '20 金币', type: 'coin', value: 20, prob: 40 },
-  { key: 'coin_50', name: '50 金币', type: 'coin', value: 50, prob: 20 },
-  { key: 'item_cat_food', name: '小鱼干 ×2', type: 'item', value: 2, prob: 20, itemKey: 'cat_food' },
-  { key: 'item_can', name: '肉罐头 ×1', type: 'item', value: 1, prob: 10, itemKey: 'can' },
-  { key: 'growth_30', name: '成长 +30', type: 'growth', value: 30, prob: 10 },
+  { key: 'coin_20', name: '20 金币', type: 'coin', value: 20, prob: 40, stock: 100 },
+  { key: 'coin_50', name: '50 金币', type: 'coin', value: 50, prob: 20, stock: 50 },
+  { key: 'item_cat_food', name: '小鱼干 ×2', type: 'item', value: 2, prob: 20, itemKey: 'cat_food', stock: 60 },
+  { key: 'item_can', name: '肉罐头 ×1', type: 'item', value: 1, prob: 10, itemKey: 'can', stock: 30 },
+  { key: 'growth_30', name: '成长 +30', type: 'growth', value: 30, prob: 10, stock: 30 },
 ] as const
+
+/** 空投固定奖励默认配置 */
+export const AIRDROP_FIXED_DEFAULT = { type: 'coin', value: 20, itemKey: 'cat_food' } as const
 
 /** 破坏结果（概率合计 100） */
 export const PRANK_OUTCOMES = [
@@ -260,6 +272,8 @@ export const PET_CONFIG_DEFAULTS: Record<string, Record<string, unknown>> = {
     lotteryDailyLimit: LOTTERY_DAILY_LIMIT,
     priestLimit: LOTTERY_PITY_LIMIT,
     lotteryPrizes: LOTTERY_PRIZES,
+    airdropMode: AIRDROP_MODE_POOL,
+    airdropFixed: AIRDROP_FIXED_DEFAULT,
     airdropPrizes: AIRDROP_PRIZES,
     feedPrices: { cat_food: 20, can: 60, fish: 100 },
   },

@@ -6,6 +6,8 @@ import { Prisma } from '@prisma/client'
 import { PetCoreService } from './pet.core.service'
 import { PetException } from './pet.exception'
 import {
+  AIRDROP_FIXED_TYPES,
+  AIRDROP_MODE_FIXED,
   AIRDROP_PRIZES,
   COIN_PENDING_CAP,
   LOTTERY_COST,
@@ -13,6 +15,9 @@ import {
   LOTTERY_PITY_LIMIT,
   LOTTERY_PRIZES,
   PET_CODES,
+  PET_ITEMS,
+  VOUCHER_ITEM_KEY,
+  VOUCHER_ITEM_NAME,
 } from './pet.constants'
 import { dayKey, genId, petView, pickWeighted, walletView } from './pet.util'
 import { pushUser } from './pet.ws'
@@ -25,6 +30,8 @@ type Prize = {
   prob: number
   pityValue: number
   itemKey?: string
+  /** 空投奖池每日限量：0 表示不限量 */
+  stock?: number
 }
 
 /** 管理端可配置奖池；格式异常时回退默认配置 */
@@ -39,8 +46,80 @@ function normalizePrizes(raw: unknown, fallback: readonly any[]): Prize[] {
       prob: Number(p.prob) || 0,
       pityValue: Number(p.pityValue) || 0,
       ...(p.itemKey ? { itemKey: String(p.itemKey) } : {}),
+      ...(p.stock !== undefined ? { stock: Math.max(0, Math.floor(Number(p.stock) || 0)) } : {}),
     }))
     .filter(p => p.key && p.name && p.prob > 0)
+}
+
+/** 空投固定奖励配置 → 统一奖品对象；配置缺失/非法时返回 null */
+function fixedAirdropPrize(config: Record<string, unknown>): Prize | null {
+  const raw =
+    config.airdropFixed && typeof config.airdropFixed === 'object'
+      ? (config.airdropFixed as Record<string, unknown>)
+      : {}
+  const type = String(raw.type || '')
+  if (!(AIRDROP_FIXED_TYPES as readonly string[]).includes(type)) return null
+  const value = Math.floor(Number(raw.value) || 0)
+  if (value <= 0) return null
+  if (type === 'item') {
+    const item = PET_ITEMS.find(i => i.itemKey === String(raw.itemKey || ''))
+    if (!item) return null
+    return {
+      key: 'airdrop_fixed',
+      name: `${item.name} ×${value}`,
+      type: 'item',
+      value,
+      prob: 100,
+      pityValue: 0,
+      itemKey: item.itemKey,
+    }
+  }
+  if (type === 'voucher') {
+    return {
+      key: 'airdrop_fixed',
+      name: `${VOUCHER_ITEM_NAME} ×${value}`,
+      type: 'voucher',
+      value,
+      prob: 100,
+      pityValue: 0,
+      itemKey: VOUCHER_ITEM_KEY,
+    }
+  }
+  return {
+    key: 'airdrop_fixed',
+    name: `${value} 金币`,
+    type: 'coin',
+    value,
+    prob: 100,
+    pityValue: 0,
+  }
+}
+
+/** 统计当日空投流水各奖品已发放数量 */
+function countUsedPrizeKeys(logs: Array<{ prizeJson: unknown }>): Record<string, number> {
+  const used: Record<string, number> = {}
+  for (const log of logs) {
+    const prize =
+      log.prizeJson && typeof log.prizeJson === 'object'
+        ? (log.prizeJson as Record<string, unknown>)
+        : {}
+    const key = String(prize.key || '')
+    if (key) used[key] = (used[key] || 0) + 1
+  }
+  return used
+}
+
+function prizeNameOfLog(prizeJson: unknown): string {
+  if (!prizeJson || typeof prizeJson !== 'object') return ''
+  return String((prizeJson as Record<string, unknown>).name || '')
+}
+
+/** 过滤当日仍有库存的空投奖品（stock 为 0 表示不限量） */
+function availableAirdropPrizes(pool: Prize[], used: Record<string, number>): Prize[] {
+  return pool.filter(p => {
+    const stock = Number(p.stock) || 0
+    return stock <= 0 || (used[p.key] || 0) < stock
+  })
 }
 
 /** 抽奖保底：累计 10 次未出 ≥100 等值，第 10 次必出 100 金币 */
@@ -88,6 +167,32 @@ export class PetWalletService {
     const today = dayKey()
     const pending = this.core.pendingCoins(wallet)
     const star = await this.starSummary(userId)
+    const mode = config.airdropMode === AIRDROP_MODE_FIXED ? AIRDROP_MODE_FIXED : 'pool'
+    const [claimedLog, voucherRow] = await Promise.all([
+      this.core.db.petAirdropLog.findUnique({
+        where: { userId_airdropDay: { userId, airdropDay: today } },
+      }),
+      this.core.db.petInventory.findUnique({
+        where: { userId_itemKey: { userId, itemKey: VOUCHER_ITEM_KEY } },
+      }),
+    ])
+    const claimed = wallet.airdropDay === today || Boolean(claimedLog)
+    let rewardName = ''
+    let soldOut = false
+    if (claimed) {
+      rewardName = prizeNameOfLog(claimedLog?.prizeJson)
+    } else if (mode === AIRDROP_MODE_FIXED) {
+      rewardName = fixedAirdropPrize(config)?.name || ''
+    } else {
+      const todayLogs = await this.core.db.petAirdropLog.findMany({
+        where: { airdropDay: today },
+        select: { prizeJson: true },
+      })
+      const used = countUsedPrizeKeys(todayLogs)
+      soldOut =
+        availableAirdropPrizes(normalizePrizes(config.airdropPrizes, AIRDROP_PRIZES), used)
+          .length === 0
+    }
     return {
       coins: wallet.coins,
       pendingCoins: pending.pending,
@@ -107,6 +212,13 @@ export class PetWalletService {
         pity: wallet.lotteryPity,
         pityLimit: LOTTERY_PITY_LIMIT,
       },
+      airdrop: {
+        claimed,
+        mode,
+        rewardName,
+        soldOut,
+      },
+      vouchers: voucherRow?.qty || 0,
       star,
       exchangeRate: star.exchangeRate,
       today,
@@ -375,13 +487,37 @@ export class PetWalletService {
       throw new PetException(PET_CODES.DAILY_LIMIT, '今天的空投已经领过了')
     }
     const config = await this.core.getConfig('economy')
-    const prize = pickWeighted(normalizePrizes(config.airdropPrizes, AIRDROP_PRIZES))
+    const mode = config.airdropMode === AIRDROP_MODE_FIXED ? AIRDROP_MODE_FIXED : 'pool'
     const res = await this.core.db.$transaction(async tx => {
+      let prize: Prize
+      if (mode === AIRDROP_MODE_FIXED) {
+        const fixed = fixedAirdropPrize(config)
+        if (!fixed) throw new PetException(PET_CODES.INVALID_PARAM, '空投奖励配置异常')
+        prize = fixed
+      } else {
+        // 锁定经济配置行，串行化当日空投库存判定，避免并发超发
+        await tx.$queryRaw`SELECT \`key\` FROM pet_config WHERE \`key\` = 'economy' FOR UPDATE`
+        const logs = await tx.petAirdropLog.findMany({
+          where: { airdropDay: today },
+          select: { prizeJson: true },
+        })
+        const pool = normalizePrizes(config.airdropPrizes, AIRDROP_PRIZES)
+        const available = availableAirdropPrizes(pool, countUsedPrizeKeys(logs))
+        if (!available.length) {
+          throw new PetException(PET_CODES.DAILY_LIMIT, '今日空投已发完，明天再来吧')
+        }
+        prize = pickWeighted(available)
+      }
       let petNow = pet
       if (prize.type === 'coin') {
         await this.core.addCoins(tx, userId, prize.value, 'airdrop', null, `空投：${prize.name}`)
-      } else if (prize.type === 'item') {
-        await this.core.grantItem(tx, userId, (prize as { itemKey: string }).itemKey, prize.value)
+      } else if (prize.type === 'item' || prize.type === 'voucher') {
+        await this.core.grantItem(
+          tx,
+          userId,
+          prize.itemKey || VOUCHER_ITEM_KEY,
+          prize.value
+        )
       } else {
         const grown = await this.core.applyGrowth(tx, pet, prize.value)
         petNow = grown.pet
@@ -398,8 +534,9 @@ export class PetWalletService {
         where: { userId },
         data: { airdropDay: today },
       })
-      return { wallet: walletNow, pet: petNow }
+      return { wallet: walletNow, pet: petNow, prize }
     })
+    const prize = res.prize
     await this.core.addEvent(userId, 'airdrop', `捡到${prize.name}`)
     await this.core.checkSkins(userId, res.pet)
     return {

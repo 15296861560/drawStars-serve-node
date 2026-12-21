@@ -7,7 +7,13 @@ import { Prisma } from '@prisma/client'
 import config from '../../../config/publish-config'
 import { PrismaService } from '../../prisma/prisma.service'
 import { LogsService } from '../logs/logs.service'
-import { PET_CONFIG_DEFAULTS, PET_SKINS, TRAVEL_DURATIONS } from './pet.constants'
+import {
+  AIRDROP_FIXED_TYPES,
+  PET_CONFIG_DEFAULTS,
+  PET_ITEMS,
+  PET_SKINS,
+  TRAVEL_DURATIONS,
+} from './pet.constants'
 import { dayKey, genId, repairEconomyPrizes, todayDateOnly } from './pet.util'
 
 const CONFIG_GROUPS = ['base', 'travel', 'economy', 'gomoku', 'skin', 'switch']
@@ -67,28 +73,80 @@ export class PetAdminService {
     const isNumber = (input: unknown) =>
       input !== null && input !== '' && Number.isFinite(Number(input))
     if (group === 'economy') {
-      for (const [key, label] of [
-        ['lotteryPrizes', '抽奖'],
-        ['airdropPrizes', '空投'],
-      ] as const) {
+      const airdropMode = value.airdropMode === undefined ? 'pool' : String(value.airdropMode)
+      if (airdropMode !== 'pool' && airdropMode !== 'fixed') return '空投发放方式不合法'
+      const pools = [
+        { key: 'lotteryPrizes', label: '抽奖', requirePool: true, isAirdrop: false },
+        { key: 'airdropPrizes', label: '空投', requirePool: airdropMode !== 'fixed', isAirdrop: true },
+      ] as const
+      for (const { key, label, requirePool, isAirdrop } of pools) {
         const list = value[key]
-        if (list === undefined) continue
-        if (!Array.isArray(list) || !list.length) return `${label}奖池不能为空`
+        if (list === undefined) {
+          if (requirePool) return `${label}奖池不能为空`
+          continue
+        }
+        if (!Array.isArray(list)) return `${label}奖池格式不合法`
+        if (!list.length) {
+          if (requirePool) return `${label}奖池不能为空`
+          continue
+        }
+        const keys = new Set<string>()
         let total = 0
         for (const raw of list) {
           if (!raw || typeof raw !== 'object') return `${label}奖池格式不合法`
-          const prize = raw as { prob?: unknown; name?: unknown }
+          const prize = raw as Record<string, unknown>
+          const prizeKey = String(prize.key ?? '').trim()
+          if (!prizeKey) return `${label}奖池标识不能为空`
+          if (keys.has(prizeKey)) return `${label}奖池标识 ${prizeKey} 重复`
+          keys.add(prizeKey)
           const name = String(prize.name ?? '').trim()
           if (!name) return `${label}奖池名称不能为空`
           if (/\uFFFD|\?{2,}/.test(name)) return `${label}奖池名称包含乱码，请修正`
-          const prob = Number(prize.prob)
-          if (!isNumber(prize.prob) || prob <= 0 || prob > 100) {
-            return `${label}奖池概率必须在 0-100 之间`
+          const type = String(prize.type || '')
+          if (!['coin', 'item', 'growth'].includes(type)) return `${label}奖池奖励类型不合法`
+          const rewardValue = Number(prize.value)
+          if (!isNumber(prize.value) || !Number.isInteger(rewardValue) || rewardValue < 0) {
+            return `${label}奖池奖励数值必须为非负整数`
           }
-          total += prob
+          if (type === 'item') {
+            const itemKey = String(prize.itemKey || '').trim()
+            if (!itemKey) return `${label}奖池的道具奖励必须填写道具标识`
+            if (!PET_ITEMS.some(i => i.itemKey === itemKey)) {
+              return `${label}奖池道具 ${itemKey} 不存在`
+            }
+          }
+          if (isAirdrop && prize.stock !== undefined && prize.stock !== null && prize.stock !== '') {
+            const stock = Number(prize.stock)
+            if (!isNumber(prize.stock) || !Number.isInteger(stock) || stock < 0) {
+              return '空投奖池每日数量必须为非负整数（0 表示不限量）'
+            }
+          }
+          if (requirePool) {
+            const prob = Number(prize.prob)
+            if (!isNumber(prize.prob) || prob <= 0 || prob > 100) {
+              return `${label}奖池概率必须在 0-100 之间`
+            }
+            total += prob
+          }
         }
-        if (Math.abs(total - 100) > 0.000001) {
+        if (requirePool && Math.abs(total - 100) > 0.000001) {
           return `${label}概率合计必须为 100，当前为 ${Number(total.toFixed(6))}`
+        }
+      }
+      if (airdropMode === 'fixed') {
+        const fixed = value.airdropFixed
+        if (!fixed || typeof fixed !== 'object') return '请配置空投固定奖励'
+        const f = fixed as Record<string, unknown>
+        const type = String(f.type || '')
+        if (!(AIRDROP_FIXED_TYPES as readonly string[]).includes(type)) {
+          return '空投固定奖励类型不合法'
+        }
+        const amount = Number(f.value)
+        if (!isNumber(f.value) || !Number.isInteger(amount) || amount <= 0) {
+          return '空投固定奖励数量必须为正整数'
+        }
+        if (type === 'item' && !PET_ITEMS.some(i => i.itemKey === String(f.itemKey || ''))) {
+          return '空投固定奖励道具不存在'
         }
       }
       const critChance = Number(value.critChance)

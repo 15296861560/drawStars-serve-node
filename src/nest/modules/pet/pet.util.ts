@@ -157,6 +157,7 @@ function defaultPrizeName(
     const item = PET_ITEMS.find(i => i.itemKey === String(prize.itemKey || ''))
     if (item) return `${item.name} ×${value}`
   }
+  if (prize.type === 'voucher') return `兑换券 ×${value}`
   return ''
 }
 
@@ -182,7 +183,25 @@ export function repairEconomyPrizes(value: Record<string, unknown>): Record<stri
       ? { lotteryPrizes: repair(value.lotteryPrizes, LOTTERY_PRIZES) }
       : {}),
     ...(value.airdropPrizes !== undefined
-      ? { airdropPrizes: repair(value.airdropPrizes, AIRDROP_PRIZES) }
+      ? {
+          airdropPrizes: normalizeAirdropStock(
+            repair(value.airdropPrizes, AIRDROP_PRIZES)
+          ),
+        }
       : {}),
   }
+}
+
+/** 空投奖池每日限量补齐为不小于 0 的整数（0 表示不限量） */
+function normalizeAirdropStock(raw: unknown): unknown {
+  if (!Array.isArray(raw)) return raw
+  return raw.map(item => {
+    if (!item || typeof item !== 'object') return item
+    const record = item as Record<string, unknown>
+    const missing =
+      record.stock === undefined || record.stock === null || record.stock === ''
+    const fallback = AIRDROP_PRIZES.find(p => p.key === String(record.key || ''))?.stock
+    const stock = missing ? fallback ?? 0 : Math.max(0, Math.floor(Number(record.stock) || 0))
+    return { ...record, stock }
+  })
 }
