@@ -211,7 +211,7 @@ export class AnalyticsService {
       await this.db().$executeRawUnsafe(
         `INSERT INTO analytics_session
          (session_uuid, website_id, created_at, hostname, browser, os, device, screen, language)
-         VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, UTC_TIMESTAMP(), ?, ?, ?, ?, ?, ?)`,
         sessionUuid,
         website.websiteId,
         hostname,
@@ -234,7 +234,7 @@ export class AnalyticsService {
       await this.db().$executeRawUnsafe(
         `INSERT INTO analytics_pageview
          (website_id, session_id, created_at, url, referrer, title)
-         VALUES (?, ?, NOW(), ?, ?, ?)`,
+         VALUES (?, ?, UTC_TIMESTAMP(), ?, ?, ?)`,
         website.websiteId,
         Number(session.session_id),
         truncate(payload.url || '/', 500),
@@ -285,11 +285,13 @@ export class AnalyticsService {
     }
     const { start, end, unit } = this.parseRange(query)
     const timeFmt = unit === 'hour' ? '%Y-%m-%d %H:00:00' : '%Y-%m-%d'
+    // created_at 以 UTC 存储，分桶需按服务所在时区对齐，避免跨零点数据落到前一天
+    const offsetMinutes = -new Date().getTimezoneOffset()
 
     const rows = await this.db().$queryRawUnsafe<
       Array<{ t: string; y: bigint | number }>
     >(
-      `SELECT DATE_FORMAT(created_at, '${timeFmt}') AS t, COUNT(*) AS y
+      `SELECT DATE_FORMAT(DATE_ADD(created_at, INTERVAL ${offsetMinutes} MINUTE), '${timeFmt}') AS t, COUNT(*) AS y
        FROM analytics_pageview
        WHERE website_id = ? AND created_at BETWEEN ? AND ?
        GROUP BY 1 ORDER BY 1`,
@@ -301,7 +303,7 @@ export class AnalyticsService {
     const sessionRows = await this.db().$queryRawUnsafe<
       Array<{ t: string; y: bigint | number }>
     >(
-      `SELECT DATE_FORMAT(created_at, '${timeFmt}') AS t, COUNT(DISTINCT session_id) AS y
+      `SELECT DATE_FORMAT(DATE_ADD(created_at, INTERVAL ${offsetMinutes} MINUTE), '${timeFmt}') AS t, COUNT(DISTINCT session_id) AS y
        FROM analytics_pageview
        WHERE website_id = ? AND created_at BETWEEN ? AND ?
        GROUP BY 1 ORDER BY 1`,
