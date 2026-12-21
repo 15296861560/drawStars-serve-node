@@ -3,7 +3,13 @@
  */
 import { randomUUID } from 'crypto'
 import type { Pet, PetInventory, PetWallet } from '@prisma/client'
-import { growthNeed, staminaCapOf } from './pet.constants'
+import {
+  AIRDROP_PRIZES,
+  LOTTERY_PRIZES,
+  PET_ITEMS,
+  growthNeed,
+  staminaCapOf,
+} from './pet.constants'
 
 export function genId(): string {
   return randomUUID().replace(/-/g, '')
@@ -131,4 +137,52 @@ export function inventoryView(list: PetInventory[]) {
 export function jsonValue<T = unknown>(v: unknown, fallback: T): T {
   if (v === null || v === undefined) return fallback
   return v as T
+}
+
+/** 奖池名称含乱码特征：Unicode 替换字符或连续的 '?' 占位符 */
+const CORRUPT_PRIZE_NAME_RE = /\uFFFD|\?{2,}/
+
+/** 按 key 优先、其次按奖励类型重建奖池默认名称 */
+function defaultPrizeName(
+  prize: Record<string, unknown>,
+  fallback: readonly { key: string; name: string }[]
+): string {
+  const key = String(prize.key || '')
+  const hit = fallback.find(item => item.key === key)
+  if (hit) return hit.name
+  const value = Number(prize.value) || 0
+  if (prize.type === 'coin') return `${value} 金币`
+  if (prize.type === 'growth') return `成长 +${value}`
+  if (prize.type === 'item') {
+    const item = PET_ITEMS.find(i => i.itemKey === String(prize.itemKey || ''))
+    if (item) return `${item.name} ×${value}`
+  }
+  return ''
+}
+
+/**
+ * 修复 economy 配置中抽奖/空投奖池的乱码名称（历史错误编码写入产生的 '?' / U+FFFD）。
+ * 名称正常的条目原样保留；仅有乱码或为空的名称按 key/类型回退默认中文名。
+ */
+export function repairEconomyPrizes(value: Record<string, unknown>): Record<string, unknown> {
+  const repair = (raw: unknown, fallback: readonly { key: string; name: string }[]) => {
+    if (!Array.isArray(raw)) return raw
+    return raw.map(item => {
+      if (!item || typeof item !== 'object') return item
+      const record = item as Record<string, unknown>
+      const name = String(record.name ?? '').trim()
+      if (name && !CORRUPT_PRIZE_NAME_RE.test(name)) return record
+      const fixed = defaultPrizeName(record, fallback)
+      return fixed ? { ...record, name: fixed } : record
+    })
+  }
+  return {
+    ...value,
+    ...(value.lotteryPrizes !== undefined
+      ? { lotteryPrizes: repair(value.lotteryPrizes, LOTTERY_PRIZES) }
+      : {}),
+    ...(value.airdropPrizes !== undefined
+      ? { airdropPrizes: repair(value.airdropPrizes, AIRDROP_PRIZES) }
+      : {}),
+  }
 }

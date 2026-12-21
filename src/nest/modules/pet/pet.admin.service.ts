@@ -8,7 +8,7 @@ import config from '../../../config/publish-config'
 import { PrismaService } from '../../prisma/prisma.service'
 import { LogsService } from '../logs/logs.service'
 import { PET_CONFIG_DEFAULTS, PET_SKINS, TRAVEL_DURATIONS } from './pet.constants'
-import { dayKey, genId, todayDateOnly } from './pet.util'
+import { dayKey, genId, repairEconomyPrizes, todayDateOnly } from './pet.util'
 
 const CONFIG_GROUPS = ['base', 'travel', 'economy', 'gomoku', 'skin', 'switch']
 
@@ -58,7 +58,7 @@ export class PetAdminService {
           return { ...fallback, ...item, growth: item.growth ?? fallback?.growth ?? 3 }
         })
       }
-      out[g] = merged
+      out[g] = g === 'economy' ? repairEconomyPrizes(merged) : merged
     }
     return this.ok({ group: group || 'all', config: out })
   }
@@ -77,8 +77,12 @@ export class PetAdminService {
         let total = 0
         for (const raw of list) {
           if (!raw || typeof raw !== 'object') return `${label}奖池格式不合法`
-          const prob = Number((raw as { prob?: unknown }).prob)
-          if (!isNumber((raw as { prob?: unknown }).prob) || prob <= 0 || prob > 100) {
+          const prize = raw as { prob?: unknown; name?: unknown }
+          const name = String(prize.name ?? '').trim()
+          if (!name) return `${label}奖池名称不能为空`
+          if (/\uFFFD|\?{2,}/.test(name)) return `${label}奖池名称包含乱码，请修正`
+          const prob = Number(prize.prob)
+          if (!isNumber(prize.prob) || prob <= 0 || prob > 100) {
             return `${label}奖池概率必须在 0-100 之间`
           }
           total += prob
@@ -143,10 +147,12 @@ export class PetAdminService {
 
   async updateConfig(group: string, body: Record<string, unknown>) {
     if (!CONFIG_GROUPS.includes(group)) return this.fail(400, '未知配置分组')
-    const value = (body.value && typeof body.value === 'object' ? body.value : body) as Record<
+    const rawValue = (body.value && typeof body.value === 'object' ? body.value : body) as Record<
       string,
       unknown
     >
+    // economy 组的奖池名称若带历史乱码，先按 key/类型回退默认中文名再校验
+    const value = group === 'economy' ? repairEconomyPrizes(rawValue) : rawValue
     const error = this.validateConfig(group, value)
     if (error) return this.fail(400, error)
     await this.db.petConfig.upsert({

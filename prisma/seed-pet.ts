@@ -7,6 +7,7 @@
 import { createHash } from 'crypto'
 import { PrismaClient, Prisma } from '@prisma/client'
 import { PET_CONFIG_DEFAULTS, PET_SKINS } from '../src/nest/modules/pet/pet.constants'
+import { repairEconomyPrizes } from '../src/nest/modules/pet/pet.util'
 
 const prisma = new PrismaClient()
 const DAY = 86400000
@@ -65,11 +66,22 @@ async function seedConfigs() {
     skin: { showLocked: true, fragmentEnabled: false },
   }
   for (const [key, value] of Object.entries(groups)) {
-    await prisma.petConfig.upsert({
-      where: { key },
-      create: { key, value: value as Prisma.InputJsonValue },
-      update: {},
-    })
+    const exist = await prisma.petConfig.findUnique({ where: { key } })
+    if (!exist) {
+      await prisma.petConfig.create({ data: { key, value: value as Prisma.InputJsonValue } })
+      continue
+    }
+    // 已存在配置不覆盖运营改动；仅修复 economy 奖池中历史乱码的名称
+    if (key === 'economy' && exist.value && typeof exist.value === 'object') {
+      const stored = exist.value as Record<string, unknown>
+      const repaired = repairEconomyPrizes(stored)
+      if (JSON.stringify(repaired) !== JSON.stringify(stored)) {
+        await prisma.petConfig.update({
+          where: { key },
+          data: { value: repaired as Prisma.InputJsonValue },
+        })
+      }
+    }
   }
   console.log(`[pet] configs: ${Object.keys(groups).join(', ')}`)
 }

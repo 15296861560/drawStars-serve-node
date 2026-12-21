@@ -25,7 +25,15 @@ import {
 } from './pet.constants'
 import { PetException } from './pet.exception'
 import { PET_CODES } from './pet.constants'
-import { dayKey, genId, inventoryView, parseUserId, petView, walletView } from './pet.util'
+import {
+  dayKey,
+  genId,
+  inventoryView,
+  parseUserId,
+  petView,
+  repairEconomyPrizes,
+  walletView,
+} from './pet.util'
 import { pushUser } from './pet.ws'
 
 export type DbLike = Prisma.TransactionClient
@@ -52,7 +60,8 @@ export class PetCoreService {
     const row = await this.db.petConfig.findUnique({ where: { key: group } })
     const base = PET_CONFIG_DEFAULTS[group] || {}
     const stored = row && row.value && typeof row.value === 'object' ? (row.value as object) : {}
-    return { ...base, ...stored }
+    const merged = { ...base, ...stored }
+    return group === 'economy' ? repairEconomyPrizes(merged) : merged
   }
 
   async getConfigs(groups: string[]): Promise<Record<string, Record<string, unknown>>> {
