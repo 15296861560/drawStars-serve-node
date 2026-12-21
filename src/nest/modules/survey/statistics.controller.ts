@@ -95,6 +95,36 @@ export class StatisticsController {
     return { status: true, msg: 'ok', data }
   }
 
+  @Get(':id/statistics/responses')
+  @RequirePermissions('survey:response:list')
+  async responseList(
+    @Param('id') id: string,
+    @CurrentUser() auth: AuthInfo | undefined,
+    @Query() query: Record<string, string>
+  ) {
+    const data = await this.statisticsService.responseList(
+      Number(id),
+      auth,
+      query
+    )
+    return { status: true, msg: 'ok', data }
+  }
+
+  @Get(':id/statistics/responses/:responseId')
+  @RequirePermissions('survey:response:list')
+  async responseDetail(
+    @Param('id') id: string,
+    @Param('responseId') responseId: string,
+    @CurrentUser() auth: AuthInfo | undefined
+  ) {
+    const data = await this.statisticsService.responseDetail(
+      Number(id),
+      Number(responseId),
+      auth
+    )
+    return { status: true, msg: 'ok', data }
+  }
+
   @Post(':id/statistics/filter')
   @RequirePermissions('survey:questionnaire:analyze')
   async filter(

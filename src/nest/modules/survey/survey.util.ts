@@ -26,6 +26,13 @@ export function resolveUserId(
   throw new BadRequestException('缺少用户ID')
 }
 
+/** 手机号脱敏：138****1234 */
+export function maskPhone(phone: string): string {
+  const s = String(phone)
+  if (s.length < 7) return s
+  return `${s.slice(0, 3)}****${s.slice(-4)}`
+}
+
 export function tryResolveUserId(
   auth?: AuthInfo,
   fallback?: string | number

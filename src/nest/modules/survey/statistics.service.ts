@@ -9,6 +9,7 @@ import { SurveyService } from './survey.service'
 import {
   AuthInfo,
   asRecord,
+  maskPhone,
   resolveUserId,
   rowsToCsv,
   toNum
@@ -604,6 +605,228 @@ export class StatisticsService {
       }
     })
     return { updated: ids.length, isValid: Boolean(body.isValid) }
+  }
+
+  /** 管理端：答卷明细分页列表 */
+  async responseList(
+    surveyId: number,
+    auth: AuthInfo | undefined,
+    query: {
+      page?: string
+      pageSize?: string
+      valid?: string
+      source?: string
+      startTime?: string
+      endTime?: string
+    }
+  ) {
+    await this.surveyService.assertSurveyAccess(surveyId, auth)
+
+    const page = Math.max(1, Number(query.page) || 1)
+    const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 10))
+
+    const filter: Record<string, unknown> = {}
+    if (query.valid === 'true' || query.valid === 'false') {
+      filter.isValid = query.valid === 'true'
+    }
+    if (query.source) filter.source = query.source
+    if (query.startTime) filter.startTime = query.startTime
+    if (query.endTime) filter.endTime = query.endTime
+
+    const where = this.buildFilterWhere(surveyId, filter)
+    const [total, responses] = await Promise.all([
+      this.prisma.client.surveyResponse.count({ where }),
+      this.prisma.client.surveyResponse.findMany({
+        where,
+        include: { scoringResult: true },
+        orderBy: { submittedAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize
+      })
+    ])
+
+    const userIds = [
+      ...new Set(
+        responses
+          .filter(r => r.userId != null)
+          .map(r => BigInt(Number(r.userId)))
+      )
+    ]
+    const users = userIds.length
+      ? await this.prisma.client.user.findMany({
+          where: { id: { in: userIds } },
+          select: { id: true, name: true, phone: true, accountAlias: true }
+        })
+      : []
+    const userMap = new Map(users.map(u => [u.id, u]))
+
+    const list = responses.map(r => {
+      const u = r.userId != null ? userMap.get(BigInt(Number(r.userId))) : undefined
+      return {
+        responseId: Number(r.id),
+        surveyId: Number(r.surveyId),
+        userId: r.userId != null ? Number(r.userId) : null,
+        userName:
+          u?.name || u?.accountAlias || (r.userId != null ? `用户 ${Number(r.userId)}` : null),
+        userPhone: u?.phone ? maskPhone(u.phone) : null,
+        isAnonymous: r.userId == null,
+        source: r.source || null,
+        duration: r.duration ?? 0,
+        attemptNumber: r.attemptNumber ?? 1,
+        isValid: r.isValid,
+        invalidReason: r.invalidReason || null,
+        submittedAt: r.submittedAt?.toISOString() || null,
+        hasReport: !!r.scoringResult,
+        totalScore:
+          r.scoringResult != null ? Number(r.scoringResult.totalScore) : null,
+        maxScore: r.scoringResult != null ? Number(r.scoringResult.maxScore) : null,
+        gradeLabel: r.scoringResult?.gradeLabel || null
+      }
+    })
+
+    return { list, total, page, pageSize }
+  }
+
+  /** 管理端：单份答卷详情（逐题作答内容） */
+  async responseDetail(
+    surveyId: number,
+    responseId: number,
+    auth: AuthInfo | undefined
+  ) {
+    await this.surveyService.assertSurveyAccess(surveyId, auth)
+
+    const response = await this.prisma.client.surveyResponse.findFirst({
+      where: {
+        id: BigInt(responseId),
+        surveyId: BigInt(surveyId),
+        status: 'submitted'
+      },
+      include: { answers: true, scoringResult: true }
+    })
+    if (!response) throw new NotFoundException('答卷不存在')
+
+    const questions = await this.prisma.client.surveyQuestion.findMany({
+      where: { surveyId: BigInt(surveyId) },
+      orderBy: { sortOrder: 'asc' }
+    })
+
+    const options = questions.length
+      ? await this.prisma.client.surveyOption.findMany({
+          where: { questionId: { in: questions.map(q => q.id) } },
+          select: { id: true, questionId: true, content: true }
+        })
+      : []
+    const optionMap = new Map(
+      options.map(o => [`${o.questionId}:${o.id}`, o.content])
+    )
+
+    let user: {
+      id: number
+      name: string | null
+      phone: string | null
+      accountAlias: string | null
+    } | null = null
+    if (response.userId != null) {
+      const u = await this.prisma.client.user.findFirst({
+        where: { id: BigInt(Number(response.userId)) },
+        select: { id: true, name: true, phone: true, accountAlias: true }
+      })
+      user = u ? { ...u, id: Number(u.id) } : null
+    }
+
+    const detail = response.scoringResult
+      ? asRecord(response.scoringResult.detail)
+      : undefined
+    const scoreItems = Array.isArray(detail?.items) ? detail.items : []
+
+    const items = questions.map(q => {
+      const a = response.answers.find(x => Number(x.questionId) === Number(q.id))
+      let answerText: string | null = null
+      if (a) {
+        answerText = this.renderAnswer(a, Number(q.id), optionMap)
+      }
+      const si = scoreItems
+        .map(asRecord)
+        .find(s => Number(s.questionId) === Number(q.id))
+      return {
+        questionId: Number(q.id),
+        sortOrder: q.sortOrder,
+        title: q.title,
+        type: q.type,
+        required: q.required,
+        answered: !!a,
+        answerText,
+        score: si != null ? Number(si.score ?? 0) : null,
+        maxScore: si != null ? Number(si.maxScore ?? si.points ?? 0) : null,
+        needsManual: si != null ? Boolean(si.needsManual) : false
+      }
+    })
+
+    return {
+      responseId: Number(response.id),
+      surveyId: Number(response.surveyId),
+      userId: response.userId != null ? Number(response.userId) : null,
+      userName:
+        user?.name ||
+        user?.accountAlias ||
+        (response.userId != null ? `用户 ${Number(response.userId)}` : null),
+      userPhone: user?.phone ? maskPhone(user.phone) : null,
+      isAnonymous: response.userId == null,
+      source: response.source || null,
+      ip: response.ip || null,
+      duration: response.duration ?? 0,
+      attemptNumber: response.attemptNumber ?? 1,
+      isValid: response.isValid,
+      invalidReason: response.invalidReason || null,
+      submittedAt: response.submittedAt?.toISOString() || null,
+      createdAt: response.createdAt?.toISOString() || null,
+      scoring:
+        response.scoringResult != null
+          ? {
+              totalScore: Number(response.scoringResult.totalScore),
+              maxScore: Number(response.scoringResult.maxScore),
+              passScore: response.scoringResult.passScore
+                ? Number(response.scoringResult.passScore)
+                : null,
+              isPassed:
+                response.scoringResult.isPassed == null
+                  ? null
+                  : Boolean(response.scoringResult.isPassed),
+              gradeLabel: response.scoringResult.gradeLabel || null
+            }
+          : null,
+      questions: items
+    }
+  }
+
+  /** 将答卷 answerData/textContent 渲染为运营可读文本（选项 ID → 选项内容） */
+  private renderAnswer(
+    a: { textContent: string | null; answerData: unknown },
+    questionId: number,
+    optionMap: Map<string, string>
+  ): string | null {
+    if (a.textContent) return a.textContent
+    const data = asRecord(a.answerData)
+    let v: unknown = data.value ?? data.values ?? data.selected ?? a.answerData
+
+    const one = (raw: unknown): string | null => {
+      const s =
+        typeof raw === 'string'
+          ? raw
+          : typeof raw === 'number' || typeof raw === 'bigint'
+            ? String(raw)
+            : null
+      if (s == null || s === '') return null
+      return optionMap.get(`${questionId}:${s}`) || s
+    }
+
+    if (Array.isArray(v)) {
+      const parts = v.map(one).filter((x): x is string => !!x)
+      return parts.length ? parts.join('；') : null
+    }
+    const hit = one(v)
+    if (hit != null) return hit
+    return v != null ? JSON.stringify(v) : null
   }
 
   private buildFilterWhere(
