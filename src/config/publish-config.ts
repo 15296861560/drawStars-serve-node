@@ -52,17 +52,17 @@ const dev_config: AppConfig = {
   admin_key: 'party-admin-dev'
 }
 
-/** release 默认；部署时可用环境变量覆盖 */
+/** release 默认；部署时可用环境变量覆盖（默认指向 NAS 的 mysql-1 与 drawstars-redis） */
 const release_config: AppConfig = {
   mysql: {
-    host: 'localhost',
-    port: 3306,
+    host: '192.168.1.3',
+    port: 44925,
     user: 'drawStars',
     password: 'Admin_123',
     database: 'draw_stars'
   },
-  redis_host: '127.0.0.1',
-  redis_port: 6379,
+  redis_host: '192.168.1.3',
+  redis_port: 6380,
   serve_port: 8010,
   ws_port: 8020,
   notify_port: 8030,
