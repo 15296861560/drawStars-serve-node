@@ -43,6 +43,7 @@ export class PetService {
           growth: 0,
           stamina: 100,
           staminaUpdatedAt: now,
+          staminaDecayAt: now,
           adoptAt: now,
           lastStrokeDay: null,
           privacyVisit: true,

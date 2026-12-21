@@ -1965,6 +1965,7 @@ model Pet {
   winPoints        Int       @default(0) @map("win_points")
   stamina          Int       @default(100)
   staminaUpdatedAt DateTime  @default(now()) @map("stamina_updated_at")
+  staminaDecayAt   DateTime  @default(now()) @map("stamina_decay_at")
   intimacy         Int       @default(0)
   status           String    @default("idle") @db.VarChar(16) // idle / traveling / returned（已归来待领取）
   lastFeedAt       DateTime? @map("last_feed_at")

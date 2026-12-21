@@ -16,6 +16,8 @@ import {
   PET_CONFIG_DEFAULTS,
   PET_ITEMS,
   PET_SKINS,
+  STAMINA_DECAY_MS,
+  STAMINA_DECAY_VALUE,
   STAMINA_STEP_MS,
   STAMINA_STEP_VALUE,
   growthNeed,
@@ -180,28 +182,33 @@ export class PetCoreService {
   }
 
   /* ---------- 体力 ---------- */
+  /**
+   * 体力惰性结算（读档/写操作前调用），恢复与消耗各走独立锚点整步推进（余数保留）：
+   * - 自然恢复：每 10 分钟 +5，补足但不超上限（staminaUpdatedAt 按 10 分钟整步推进）
+   * - 定时消耗：每 2 小时 -80（宠物日常代谢，出游中照常结算），地板 0（staminaDecayAt 按 2 小时整步推进）
+   * - 双锚点保证消耗不因高频读档而丢失：即使每分钟读一次，2 小时边界一到照样扣减
+   */
   async settleStamina(pet: Pet): Promise<Pet> {
     const now = Date.now()
     const last = new Date(pet.staminaUpdatedAt).getTime()
+    const steps = Math.max(0, Math.floor((now - last) / STAMINA_STEP_MS))
+    const decayAt = new Date(pet.staminaDecayAt).getTime()
+    const decaySteps = Math.max(0, Math.floor((now - decayAt) / STAMINA_DECAY_MS))
+    if (steps === 0 && decaySteps === 0) return pet
     const cap = staminaCapOf(pet.level)
-    if (pet.stamina >= cap) {
-      if (pet.stamina > cap || last !== now) {
-        return this.db.pet.update({
-          where: { id: pet.id },
-          data: { stamina: Math.min(pet.stamina, cap), staminaUpdatedAt: new Date(now) },
-        })
-      }
-      return pet
-    }
-    const elapsed = now - last
-    if (elapsed < STAMINA_STEP_MS) return pet
-    const steps = Math.floor(elapsed / STAMINA_STEP_MS)
-    const stamina = Math.min(cap, pet.stamina + steps * STAMINA_STEP_VALUE)
-    const base =
-      stamina >= cap ? now : last + steps * STAMINA_STEP_MS
+    const stamina = Math.max(
+      0,
+      Math.min(cap, pet.stamina + steps * STAMINA_STEP_VALUE) - decaySteps * STAMINA_DECAY_VALUE
+    )
     return this.db.pet.update({
       where: { id: pet.id },
-      data: { stamina, staminaUpdatedAt: new Date(base) },
+      data: {
+        stamina,
+        ...(steps > 0 ? { staminaUpdatedAt: new Date(last + steps * STAMINA_STEP_MS) } : {}),
+        ...(decaySteps > 0
+          ? { staminaDecayAt: new Date(decayAt + decaySteps * STAMINA_DECAY_MS) }
+          : {}),
+      },
     })
   }
 

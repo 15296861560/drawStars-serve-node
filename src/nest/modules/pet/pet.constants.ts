@@ -31,6 +31,9 @@ export const FEED_DAILY_LIMIT = 6
 export const FRIEND_LIMIT = 3
 export const STAMINA_STEP_MS = 10 * 60 * 1000
 export const STAMINA_STEP_VALUE = 5
+/** 定时自动消耗：每 2 小时 -80（宠物日常代谢，净速率 -10/小时，出游中照常结算） */
+export const STAMINA_DECAY_MS = 2 * 60 * 60 * 1000
+export const STAMINA_DECAY_VALUE = 80
 export const STAMINA_MAX = 500
 export const COIN_PENDING_CAP = 300
 export const COIN_PENDING_STEP_MS = 30 * 60 * 1000
