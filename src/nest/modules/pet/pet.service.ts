@@ -139,7 +139,10 @@ export class PetService {
 
   async feed(auth: Record<string, unknown>, body: Record<string, unknown>) {
     const userId = this.core.uidOf(auth)
-    const pet = await this.core.requireIdlePet(userId)
+    // 出游途中也允许投喂，仅做体力与出游到期惰性结算
+    const pet = await this.core.settleTravel(
+      await this.core.settleStamina(await this.core.requirePet(userId))
+    )
     const itemKey = String(body.itemKey || '')
     const item = findItem(itemKey)
     if (!item) throw new PetException(PET_CODES.INVALID_PARAM, '没有这种食物')
