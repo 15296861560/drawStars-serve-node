@@ -372,7 +372,24 @@ export class NoticeManageService {
   }
 
   async remove(id: number) {
+    const row = await this.prisma.client.notice.findUnique({
+      where: { id: BigInt(id) },
+      select: { id: true, title: true, content: true, type: true }
+    })
     await this.prisma.client.notice.delete({ where: { id: BigInt(id) } })
+    if (row) {
+      // 同步清理已推送到站内信的通知，避免删除后仍可见
+      await Notify.deleteNoticeNotify([
+        {
+          id: Number(row.id),
+          title: row.title,
+          content: row.content,
+          type: row.type
+        }
+      ]).catch((error: unknown) => {
+        console.error('[notice] 清理站内信失败', error)
+      })
+    }
     return { status: true, msg: '删除成功', data: true }
   }
 
@@ -381,9 +398,26 @@ export class NoticeManageService {
     if (!list.length) {
       return { status: false, msg: '未选择数据', data: null }
     }
+    const rows = await this.prisma.client.notice.findMany({
+      where: { id: { in: list.map(id => BigInt(id)) } },
+      select: { id: true, title: true, content: true, type: true }
+    })
     await this.prisma.client.notice.deleteMany({
       where: { id: { in: list.map(id => BigInt(id)) } }
     })
+    if (rows.length) {
+      // 同步清理已推送到站内信的通知，避免删除后仍可见
+      await Notify.deleteNoticeNotify(
+        rows.map(row => ({
+          id: Number(row.id),
+          title: row.title,
+          content: row.content,
+          type: row.type
+        }))
+      ).catch((error: unknown) => {
+        console.error('[notice] 清理站内信失败', error)
+      })
+    }
     return { status: true, msg: '删除成功', data: true }
   }
 
@@ -438,6 +472,7 @@ export class NoticeManageService {
    */
   private async pushAsInAppNotify(
     row: {
+      id: bigint
       title: string
       content: string | null
       type: string | null
@@ -456,6 +491,8 @@ export class NoticeManageService {
       })
       if (!users.length) return
       const payload = JSON.stringify({
+        // 关联公告 id，删除公告时据此清理对应站内信
+        noticeId: Number(row.id),
         title: row.title,
         // 保留完整富文本，供站内信详情渲染
         content: row.content || row.title,

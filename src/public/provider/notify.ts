@@ -235,6 +235,96 @@ const sendNotifyToUsers = async (params: {
   return created
 }
 
+type NoticeNotifyRef = {
+  id: number | string
+  title?: string | null
+  content?: string | null
+  type?: string | null
+}
+
+/** 旧数据兼容：公告正文可能是富文本 HTML，站内信 payload 里存的是剥离标签后的纯文本 */
+function normalizeLegacyContent(content: string): string {
+  return String(content || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** 公告站内信 payload 的旧数据匹配键：标题 + 纯文本正文 + 类型（均一致才视为同一公告） */
+function legacyNoticeKey(title: string, content: string, type: string): string {
+  return `${title.trim()}\u0000${normalizeLegacyContent(content)}\u0000${type}`
+}
+
+/**
+ * 删除公告关联的站内信：
+ * - 新数据按 payload.noticeId 精确匹配
+ * - 旧数据（无 noticeId）按标题 + 正文 + 类型兜底匹配
+ */
+const deleteNoticeNotify = async (notices: NoticeNotifyRef[]) => {
+  const noticeIdSet = new Set<string>()
+  const legacyKeySet = new Set<string>()
+  for (const item of notices || []) {
+    const id = Number(item?.id)
+    if (Number.isInteger(id) && id > 0) noticeIdSet.add(String(id))
+    const title = String(item?.title ?? '').trim()
+    if (!title) continue
+    legacyKeySet.add(
+      legacyNoticeKey(
+        title,
+        String(item?.content || item?.title || ''),
+        String(item?.type ?? '')
+      )
+    )
+  }
+  if (!noticeIdSet.size && !legacyKeySet.size) return 0
+
+  const rows = await prisma.notify.findMany({
+    where: { notifyType: 'notice' },
+    select: { id: true, notifyMsg: true }
+  })
+  const matchedIds: bigint[] = []
+  for (const row of rows) {
+    const raw = decodeNotifyMsg(row.notifyMsg)
+    try {
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object') continue
+      const payloadNoticeId = parsed.noticeId ?? parsed.notice_id
+      if (payloadNoticeId != null && String(payloadNoticeId).trim() !== '') {
+        if (noticeIdSet.has(String(payloadNoticeId).trim())) {
+          matchedIds.push(row.id)
+        }
+        continue
+      }
+      const title = String(parsed.title ?? '').trim()
+      if (!title) continue
+      const content = String(
+        parsed.content ?? parsed.notifyMsg ?? parsed.msg ?? title
+      )
+      const key = legacyNoticeKey(
+        title,
+        content || title,
+        String(parsed.noticeType ?? '')
+      )
+      if (legacyKeySet.has(key)) matchedIds.push(row.id)
+    } catch {
+      /* 非 JSON 负载不属于公告站内信，跳过 */
+    }
+  }
+  if (!matchedIds.length) return 0
+
+  let deleted = 0
+  for (let i = 0; i < matchedIds.length; i += 1000) {
+    const result = await prisma.notify.deleteMany({
+      where: { id: { in: matchedIds.slice(i, i + 1000) } }
+    })
+    deleted += result.count
+  }
+  return deleted
+}
+
 export default {
   addNotify,
   queryNotifyById,
@@ -245,5 +335,6 @@ export default {
   getUnreadCount,
   markRead,
   markAllRead,
-  sendNotifyToUsers
+  sendNotifyToUsers,
+  deleteNoticeNotify
 }
