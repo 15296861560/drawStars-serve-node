@@ -3,6 +3,7 @@
  */
 import { Injectable } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
+import type { PetItem } from './pet.constants'
 import { PetCoreService } from './pet.core.service'
 import { PetException } from './pet.exception'
 import {
@@ -15,7 +16,6 @@ import {
   LOTTERY_PITY_LIMIT,
   LOTTERY_PRIZES,
   PET_CODES,
-  PET_ITEMS,
   VOUCHER_ITEM_KEY,
   VOUCHER_ITEM_NAME,
 } from './pet.constants'
@@ -52,7 +52,10 @@ function normalizePrizes(raw: unknown, fallback: readonly any[]): Prize[] {
 }
 
 /** 空投固定奖励配置 → 统一奖品对象；配置缺失/非法时返回 null */
-function fixedAirdropPrize(config: Record<string, unknown>): Prize | null {
+function fixedAirdropPrize(
+  config: Record<string, unknown>,
+  items: PetItem[]
+): Prize | null {
   const raw =
     config.airdropFixed && typeof config.airdropFixed === 'object'
       ? (config.airdropFixed as Record<string, unknown>)
@@ -62,7 +65,7 @@ function fixedAirdropPrize(config: Record<string, unknown>): Prize | null {
   const value = Math.floor(Number(raw.value) || 0)
   if (value <= 0) return null
   if (type === 'item') {
-    const item = PET_ITEMS.find(i => i.itemKey === String(raw.itemKey || ''))
+    const item = items.find(i => i.itemKey === String(raw.itemKey || ''))
     if (!item) return null
     return {
       key: 'airdrop_fixed',
@@ -168,13 +171,14 @@ export class PetWalletService {
     const pending = this.core.pendingCoins(wallet)
     const star = await this.starSummary(userId)
     const mode = config.airdropMode === AIRDROP_MODE_FIXED ? AIRDROP_MODE_FIXED : 'pool'
-    const [claimedLog, voucherRow] = await Promise.all([
+    const [claimedLog, voucherRow, itemConfigs] = await Promise.all([
       this.core.db.petAirdropLog.findUnique({
         where: { userId_airdropDay: { userId, airdropDay: today } },
       }),
       this.core.db.petInventory.findUnique({
         where: { userId_itemKey: { userId, itemKey: VOUCHER_ITEM_KEY } },
       }),
+      mode === AIRDROP_MODE_FIXED ? this.core.listItems(true) : Promise.resolve([]),
     ])
     const claimed = wallet.airdropDay === today || Boolean(claimedLog)
     let rewardName = ''
@@ -182,7 +186,7 @@ export class PetWalletService {
     if (claimed) {
       rewardName = prizeNameOfLog(claimedLog?.prizeJson)
     } else if (mode === AIRDROP_MODE_FIXED) {
-      rewardName = fixedAirdropPrize(config)?.name || ''
+      rewardName = fixedAirdropPrize(config, itemConfigs)?.name || ''
     } else {
       const todayLogs = await this.core.db.petAirdropLog.findMany({
         where: { airdropDay: today },
@@ -488,10 +492,11 @@ export class PetWalletService {
     }
     const config = await this.core.getConfig('economy')
     const mode = config.airdropMode === AIRDROP_MODE_FIXED ? AIRDROP_MODE_FIXED : 'pool'
+    const itemConfigs = mode === AIRDROP_MODE_FIXED ? await this.core.listItems(true) : []
     const res = await this.core.db.$transaction(async tx => {
       let prize: Prize
       if (mode === AIRDROP_MODE_FIXED) {
-        const fixed = fixedAirdropPrize(config)
+        const fixed = fixedAirdropPrize(config, itemConfigs)
         if (!fixed) throw new PetException(PET_CODES.INVALID_PARAM, '空投奖励配置异常')
         prize = fixed
       } else {

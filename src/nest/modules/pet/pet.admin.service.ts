@@ -14,6 +14,8 @@ import {
   PET_SKINS,
   TRAVEL_DURATIONS,
 } from './pet.constants'
+import type { PetItem } from './pet.constants'
+import { PetCoreService } from './pet.core.service'
 import { dayKey, genId, repairEconomyPrizes, todayDateOnly } from './pet.util'
 
 const CONFIG_GROUPS = ['base', 'travel', 'economy', 'gomoku', 'skin', 'switch']
@@ -22,7 +24,8 @@ const CONFIG_GROUPS = ['base', 'travel', 'economy', 'gomoku', 'skin', 'switch']
 export class PetAdminService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly logs: LogsService
+    private readonly logs: LogsService,
+    private readonly core: PetCoreService
   ) {}
 
   private get db() {
@@ -64,12 +67,18 @@ export class PetAdminService {
           return { ...fallback, ...item, growth: item.growth ?? fallback?.growth ?? 3 }
         })
       }
-      out[g] = g === 'economy' ? repairEconomyPrizes(merged) : merged
+      if (g === 'economy') {
+        // 食物价格统一由道具管理维护，隐藏历史遗留的 feedPrices 字段
+        delete merged.feedPrices
+        out[g] = repairEconomyPrizes(merged)
+      } else {
+        out[g] = merged
+      }
     }
     return this.ok({ group: group || 'all', config: out })
   }
 
-  private validateConfig(group: string, value: Record<string, unknown>): string {
+  private validateConfig(group: string, value: Record<string, unknown>, itemKeys: Set<string>): string {
     const isNumber = (input: unknown) =>
       input !== null && input !== '' && Number.isFinite(Number(input))
     if (group === 'economy') {
@@ -111,7 +120,7 @@ export class PetAdminService {
           if (type === 'item') {
             const itemKey = String(prize.itemKey || '').trim()
             if (!itemKey) return `${label}奖池的道具奖励必须填写道具标识`
-            if (!PET_ITEMS.some(i => i.itemKey === itemKey)) {
+            if (!itemKeys.has(itemKey)) {
               return `${label}奖池道具 ${itemKey} 不存在`
             }
           }
@@ -145,7 +154,7 @@ export class PetAdminService {
         if (!isNumber(f.value) || !Number.isInteger(amount) || amount <= 0) {
           return '空投固定奖励数量必须为正整数'
         }
-        if (type === 'item' && !PET_ITEMS.some(i => i.itemKey === String(f.itemKey || ''))) {
+        if (type === 'item' && !itemKeys.has(String(f.itemKey || ''))) {
           return '空投固定奖励道具不存在'
         }
       }
@@ -231,7 +240,9 @@ export class PetAdminService {
     >
     // economy 组的奖池名称若带历史乱码，先按 key/类型回退默认中文名再校验
     const value = group === 'economy' ? repairEconomyPrizes(rawValue) : rawValue
-    const error = this.validateConfig(group, value)
+    if (group === 'economy') delete value.feedPrices
+    const { list: itemList } = await this.core.loadItemState()
+    const error = this.validateConfig(group, value, new Set(itemList.map(i => i.itemKey)))
     if (error) return this.fail(400, error)
     await this.db.petConfig.upsert({
       where: { key: group },
@@ -607,6 +618,181 @@ export class PetAdminService {
       },
     })
     return this.ok({ id: row.id })
+  }
+
+  /* ---------- 道具管理 ---------- */
+  private readonly ITEM_KEY_RE = /^[a-z][a-z0-9_]{1,31}$/
+
+  private parseItemNumber(
+    raw: unknown,
+    label: string,
+    fallback: number
+  ): { value: number; error?: undefined } | { value?: never; error: string } {
+    if (raw === undefined) return { value: fallback }
+    if (raw === null || raw === '') return { error: `${label}不能为空` }
+    const num = Number(raw)
+    if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0) {
+      return { error: `${label}必须为非负整数` }
+    }
+    return { value: num }
+  }
+
+  private mergeItemInput(
+    base: PetItem,
+    body: Record<string, unknown>,
+    isCreate: boolean
+  ): { item?: PetItem; error?: string } {
+    const item: PetItem = { ...base }
+    if (body.name !== undefined) {
+      const name = String(body.name ?? '').trim()
+      if (!name) return { error: '道具名称不能为空' }
+      if (name.length > 16) return { error: '道具名称不能超过 16 个字' }
+      item.name = name
+    }
+    if (body.emoji !== undefined) {
+      const emoji = String(body.emoji ?? '').trim()
+      if (!emoji) return { error: '道具图标不能为空' }
+      if (emoji.length > 8) return { error: '道具图标最多 8 个字符' }
+      item.emoji = emoji
+    }
+    const numberFields: Array<{ key: keyof PetItem; label: string }> = [
+      { key: 'price', label: '价格' },
+      { key: 'growth', label: '成长值' },
+      { key: 'stamina', label: '体力值' },
+      { key: 'intimacy', label: '亲密度' },
+      { key: 'bonusGrowth', label: '额外成长值' },
+      { key: 'bonusIntimacy', label: '额外亲密度' },
+      { key: 'sort', label: '排序' },
+    ]
+    for (const { key, label } of numberFields) {
+      if (body[key] === undefined) continue
+      const parsed = this.parseItemNumber(body[key], label, Number(item[key]) || 0)
+      if (parsed.error) return { error: parsed.error }
+      ;(item as unknown as Record<string, unknown>)[key] = parsed.value as number
+    }
+    if (body.status !== undefined) {
+      const status = Number(body.status)
+      if (status !== 0 && status !== 1) return { error: '状态只能为上架或下架' }
+      item.status = status
+    }
+    if (body.favoriteSpecies !== undefined) {
+      const favorite = String(body.favoriteSpecies ?? '')
+      if (!['', 'cat', 'dog'].includes(favorite)) return { error: '本命宠物只能为猫咪或狗狗' }
+      item.favoriteSpecies = favorite as PetItem['favoriteSpecies']
+    }
+    if (body.desc !== undefined) {
+      const desc = String(body.desc ?? '').trim()
+      if (desc.length > 120) return { error: '道具描述不能超过 120 个字' }
+      item.desc = desc
+    }
+    if (isCreate) {
+      if (!item.name) return { error: '道具名称不能为空' }
+      if (!item.emoji) return { error: '道具图标不能为空' }
+    }
+    return { item }
+  }
+
+  async items() {
+    const { list } = await this.core.loadItemState()
+    return this.ok({ list })
+  }
+
+  async createItem(body: Record<string, unknown>) {
+    const itemKey = String(body.itemKey ?? '').trim()
+    if (!this.ITEM_KEY_RE.test(itemKey)) {
+      return this.fail(400, '道具标识需以小写字母开头，仅含小写字母、数字与下划线（2-32 位）')
+    }
+    const { list, removed } = await this.core.loadItemState()
+    if (list.some(item => item.itemKey === itemKey)) {
+      return this.fail(400, `道具标识 ${itemKey} 已存在`)
+    }
+    const maxSort = list.reduce((max, item) => Math.max(max, item.sort), 0)
+    const base: PetItem = {
+      itemKey,
+      name: '',
+      emoji: '',
+      price: 0,
+      growth: 0,
+      stamina: 0,
+      intimacy: 0,
+      favoriteSpecies: '',
+      bonusGrowth: 0,
+      bonusIntimacy: 0,
+      desc: '',
+      status: 1,
+      sort: maxSort + 1,
+    }
+    const { item, error } = this.mergeItemInput(base, body, true)
+    if (error || !item) return this.fail(400, error || '道具配置不合法')
+    const nextList = [...list, item].sort((a, b) => a.sort - b.sort || a.itemKey.localeCompare(b.itemKey))
+    const nextRemoved = removed.filter(key => key !== itemKey)
+    await this.core.saveItemState(nextList, nextRemoved)
+    this.logs.writeLog('pet.admin.items', 'admin', '/api/pet/admin/items', {
+      action: 'create',
+      item,
+    })
+    return this.ok({ item })
+  }
+
+  async updateItem(itemKey: string, body: Record<string, unknown>) {
+    const { list, removed } = await this.core.loadItemState()
+    const index = list.findIndex(item => item.itemKey === itemKey)
+    if (index < 0) return this.fail(404, '道具不存在')
+    if (body.itemKey !== undefined && String(body.itemKey).trim() !== itemKey) {
+      return this.fail(400, '道具标识不可修改')
+    }
+    const { item, error } = this.mergeItemInput(list[index], body, false)
+    if (error || !item) return this.fail(400, error || '道具配置不合法')
+    const nextList = [...list]
+    nextList[index] = item
+    nextList.sort((a, b) => a.sort - b.sort || a.itemKey.localeCompare(b.itemKey))
+    await this.core.saveItemState(nextList, removed)
+    this.logs.writeLog('pet.admin.items', 'admin', `/api/pet/admin/items/${itemKey}`, {
+      action: 'update',
+      itemKey,
+      changes: body,
+    })
+    return this.ok({ item })
+  }
+
+  async deleteItem(itemKey: string) {
+    const { list, removed } = await this.core.loadItemState()
+    const exist = list.find(item => item.itemKey === itemKey)
+    if (!exist) return this.fail(404, '道具不存在')
+    const economy = await this.core.getConfig('economy')
+    const prizePools = [economy.lotteryPrizes, economy.airdropPrizes]
+    const inPool = prizePools.some(
+      pool =>
+        Array.isArray(pool) &&
+        pool.some(
+          (prize: unknown) =>
+            prize &&
+            typeof prize === 'object' &&
+            (prize as Record<string, unknown>).type === 'item' &&
+            String((prize as Record<string, unknown>).itemKey || '') === itemKey
+        )
+    )
+    const fixed = economy.airdropFixed
+    const inFixed =
+      fixed &&
+      typeof fixed === 'object' &&
+      (fixed as Record<string, unknown>).type === 'item' &&
+      String((fixed as Record<string, unknown>).itemKey || '') === itemKey
+    if (inPool || inFixed) {
+      return this.fail(400, '该道具正在抽奖或空投奖励中使用，请先从奖池中移除')
+    }
+    const nextList = list.filter(item => item.itemKey !== itemKey)
+    const isDefault = PET_ITEMS.some(item => item.itemKey === itemKey)
+    const nextRemoved = isDefault
+      ? Array.from(new Set([...removed, itemKey]))
+      : removed.filter(key => key !== itemKey)
+    await this.core.saveItemState(nextList, nextRemoved)
+    this.logs.writeLog('pet.admin.items', 'admin', `/api/pet/admin/items/${itemKey}`, {
+      action: 'delete',
+      itemKey,
+      item: exist,
+    })
+    return this.ok({ itemKey })
   }
 
   /** 皮肤配置读写（复用 pet_config.skin 组） */

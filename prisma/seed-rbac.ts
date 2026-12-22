@@ -609,6 +609,16 @@ const MENU_SEEDS: MenuSeed[] = [
     sort: 3
   },
   {
+    key: 'manage_pet_items',
+    parentKey: 'manage_pet',
+    name: '道具管理',
+    type: 2,
+    path: '/home/manageHomePage/pet/items',
+    permission: 'pet:config:manage',
+    icon: 'Food',
+    sort: 4
+  },
+  {
     key: 'manage_pet_gomoku',
     parentKey: 'manage_pet',
     name: '五子棋配置',
@@ -616,7 +626,7 @@ const MENU_SEEDS: MenuSeed[] = [
     path: '/home/manageHomePage/pet/gomoku',
     permission: 'pet:config:manage',
     icon: 'Grid',
-    sort: 4
+    sort: 5
   },
   {
     key: 'manage_pet_skins',
@@ -626,7 +636,7 @@ const MENU_SEEDS: MenuSeed[] = [
     path: '/home/manageHomePage/pet/skins',
     permission: 'pet:config:manage',
     icon: 'Brush',
-    sort: 5
+    sort: 6
   },
   {
     key: 'manage_pet_switch',
@@ -636,7 +646,7 @@ const MENU_SEEDS: MenuSeed[] = [
     path: '/home/manageHomePage/pet/switch',
     permission: 'pet:config:manage',
     icon: 'SwitchButton',
-    sort: 6
+    sort: 7
   },
   {
     key: 'manage_pet_users',
@@ -646,7 +656,7 @@ const MENU_SEEDS: MenuSeed[] = [
     path: '/home/manageHomePage/pet/users',
     permission: 'pet:user:view',
     icon: 'User',
-    sort: 7
+    sort: 8
   },
   {
     key: 'manage_pet_stats',
@@ -656,7 +666,7 @@ const MENU_SEEDS: MenuSeed[] = [
     path: '/home/manageHomePage/pet/stats',
     permission: 'pet:stats:view',
     icon: 'TrendCharts',
-    sort: 8
+    sort: 9
   },
   {
     key: 'manage_pet_audit',
@@ -666,7 +676,7 @@ const MENU_SEEDS: MenuSeed[] = [
     path: '/home/manageHomePage/pet/audit',
     permission: 'pet:content:audit',
     icon: 'Warning',
-    sort: 9
+    sort: 10
   },
   {
     key: 'manage_logs',

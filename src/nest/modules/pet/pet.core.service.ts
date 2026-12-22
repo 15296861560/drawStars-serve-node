@@ -16,6 +16,7 @@ import {
   PET_CONFIG_DEFAULTS,
   PET_ITEMS,
   PET_SKINS,
+  normalizePetItem,
   STAMINA_DECAY_MS,
   STAMINA_DECAY_VALUE,
   STAMINA_STEP_MS,
@@ -23,6 +24,7 @@ import {
   growthNeed,
   staminaCapOf,
 } from './pet.constants'
+import type { PetItem } from './pet.constants'
 import { PetException } from './pet.exception'
 import { PET_CODES } from './pet.constants'
 import {
@@ -68,6 +70,61 @@ export class PetCoreService {
     const out: Record<string, Record<string, unknown>> = {}
     for (const g of groups) out[g] = await this.getConfig(g)
     return out
+  }
+
+  /* ---------- 道具配置 ---------- */
+  /**
+   * 读取道具完整状态（含下架道具，供管理端维护）。
+   * 存储于 pet_config.items = { list, removed }；旧数据缺失时按默认字典补齐，
+   * removed 记录被删除的默认道具标识，防止默认项被合并复活。
+   */
+  async loadItemState(): Promise<{ list: PetItem[]; removed: string[] }> {
+    const defaults = PET_ITEMS.map((item, index) => normalizePetItem(item, index)!).filter(Boolean)
+    const row = await this.db.petConfig.findUnique({ where: { key: 'items' } })
+    const stored =
+      row && row.value && typeof row.value === 'object' && !Array.isArray(row.value)
+        ? (row.value as Record<string, unknown>)
+        : {}
+    const removed = Array.isArray(stored.removed)
+      ? stored.removed.map(v => String(v)).filter(Boolean)
+      : []
+    let list: PetItem[]
+    if (Array.isArray(stored.list)) {
+      const storedList = stored.list
+        .map((raw, index) => normalizePetItem(raw, index))
+        .filter((item): item is PetItem => Boolean(item))
+      const map = new Map(storedList.map(item => [item.itemKey, item]))
+      for (const item of defaults) {
+        if (!map.has(item.itemKey) && !removed.includes(item.itemKey)) {
+          map.set(item.itemKey, item)
+        }
+      }
+      list = [...map.values()]
+    } else {
+      list = defaults.filter(item => !removed.includes(item.itemKey))
+    }
+    list.sort((a, b) => a.sort - b.sort || a.itemKey.localeCompare(b.itemKey))
+    return { list, removed: removed.filter(key => !list.some(item => item.itemKey === key)) }
+  }
+
+  async saveItemState(list: PetItem[], removed: string[]) {
+    const value = { list, removed } as unknown as Prisma.InputJsonValue
+    await this.db.petConfig.upsert({
+      where: { key: 'items' },
+      create: { key: 'items', value },
+      update: { value },
+    })
+  }
+
+  /** 运行时可用道具（默认过滤下架项） */
+  async listItems(includeDisabled = false): Promise<PetItem[]> {
+    const { list } = await this.loadItemState()
+    return includeDisabled ? list : list.filter(item => item.status !== 0)
+  }
+
+  async findItemConfig(itemKey: string, includeDisabled = false): Promise<PetItem | null> {
+    const list = await this.listItems(includeDisabled)
+    return list.find(item => item.itemKey === itemKey) || null
   }
 
   /* ---------- 档案 ---------- */
@@ -448,6 +505,7 @@ export class PetCoreService {
     const pet = await this.settleTravel(await this.settleStamina(await this.requirePet(userId)))
     const wallet = await this.getWallet(userId)
     const inventory = await this.getInventory(userId)
+    const itemsAll = await this.listItems()
     const configs = await this.getConfigs(['base', 'economy', 'travel', 'switch'])
     const today = dayKey()
     const [feedToday, bonds] = await Promise.all([
@@ -459,8 +517,9 @@ export class PetCoreService {
       pet: petView(pet),
       wallet: walletView(wallet),
       inventory,
-      items: PET_ITEMS.map(i => ({
+      items: itemsAll.map(i => ({
         ...i,
+        favorite: Boolean(i.favoriteSpecies) && i.favoriteSpecies === pet.species,
         qty: (inventory.find(x => x.itemKey === i.itemKey) || { qty: 0 }).qty,
       })),
       buff: { bonds, limit: FRIEND_LIMIT, active: bonds.some(b => b.buffActive) },

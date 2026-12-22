@@ -4,6 +4,7 @@
 import {
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Headers,
@@ -81,6 +82,40 @@ export class PetAdminController {
   ) {
     this.assertKey(key)
     return this.service.handleAudit(id, body)
+  }
+
+  @Get('items')
+  async items(@Headers('x-admin-key') key: string) {
+    this.assertKey(key)
+    return this.service.items()
+  }
+
+  @Post('items')
+  async createItem(
+    @Headers('x-admin-key') key: string,
+    @Body() body: Record<string, unknown>
+  ) {
+    this.assertKey(key)
+    return this.service.createItem(body)
+  }
+
+  @Patch('items/:itemKey')
+  async updateItem(
+    @Headers('x-admin-key') key: string,
+    @Param('itemKey') itemKey: string,
+    @Body() body: Record<string, unknown>
+  ) {
+    this.assertKey(key)
+    return this.service.updateItem(itemKey, body)
+  }
+
+  @Delete('items/:itemKey')
+  async deleteItem(
+    @Headers('x-admin-key') key: string,
+    @Param('itemKey') itemKey: string
+  ) {
+    this.assertKey(key)
+    return this.service.deleteItem(itemKey)
   }
 
   @Get('skin')

@@ -5,6 +5,7 @@ import { Injectable } from '@nestjs/common'
 import type { PetTravel, Prisma } from '@prisma/client'
 import { PetCoreService } from './pet.core.service'
 import { PetException } from './pet.exception'
+import type { PetItem } from './pet.constants'
 import {
   PET_CODES,
   TRAVEL_DESTINATIONS,
@@ -61,13 +62,18 @@ export class PetTravelService {
     return { destinations, durations }
   }
 
-  private buildReward(duration: DurationOption, destinationKey: string, fishBuff: boolean): Reward {
+  private buildReward(
+    duration: DurationOption,
+    destinationKey: string,
+    fishBuff: boolean,
+    itemConfigs: PetItem[]
+  ): Reward {
     const ratio = 0.8 + Math.random() * 0.4
     const buff = fishBuff ? 1.05 : 1
     const coins = Math.round(duration.coinBase * ratio * buff)
     const items: Array<{ itemKey: string; qty: number }> = []
     if (Math.random() < duration.itemProb) {
-      const pool = ['cat_food', 'can', 'fish']
+      const pool = itemConfigs.length ? itemConfigs.map(item => item.itemKey) : ['cat_food', 'can', 'fish']
       const itemKey = pool[randomInt(0, pool.length - 1)]
       items.push({ itemKey, qty: itemKey === 'fish' ? 1 : randomInt(1, 2) })
     }
@@ -97,7 +103,8 @@ export class PetTravelService {
     const wallet = await this.core.getWallet(userId)
     const today = dayKey()
     const fishBuff = wallet.fishBuffDay === today
-    const reward = this.buildReward(duration, destination.key, fishBuff)
+    const itemConfigs = await this.core.listItems()
+    const reward = this.buildReward(duration, destination.key, fishBuff, itemConfigs)
     const now = new Date()
     const endsAt = new Date(now.getTime() + duration.minutes * 60 * 1000)
     const travel = await this.core.db.$transaction(async tx => {

@@ -51,8 +51,29 @@ export function staminaCapOf(level: number): number {
   return Math.min(STAMINA_MAX, 100 + 10 * (level - 1))
 }
 
-/** 道具字典 */
-export const PET_ITEMS = [
+/** 投喂道具 */
+export type PetItem = {
+  itemKey: string
+  name: string
+  emoji: string
+  price: number
+  growth: number
+  stamina: number
+  intimacy: number
+  /** 本命宠物：cat / dog / ''（空表示无本命加成） */
+  favoriteSpecies: '' | 'cat' | 'dog'
+  /** 本命宠物投喂额外成长值 */
+  bonusGrowth: number
+  /** 本命宠物投喂额外亲密度 */
+  bonusIntimacy: number
+  desc: string
+  /** 1 上架 / 0 下架 */
+  status: number
+  sort: number
+}
+
+/** 道具字典（默认值；运营可在道具管理中覆盖） */
+export const PET_ITEMS: PetItem[] = [
   {
     itemKey: 'cat_food',
     name: '小鱼干',
@@ -61,7 +82,12 @@ export const PET_ITEMS = [
     growth: 10,
     stamina: 5,
     intimacy: 0,
-    desc: '猫猫最爱，成长 +10 / 体力 +5',
+    favoriteSpecies: 'cat',
+    bonusGrowth: 5,
+    bonusIntimacy: 1,
+    desc: '猫猫最爱，成长 +10 / 体力 +5；猫咪吃额外 +5 成长 +1 亲密',
+    status: 1,
+    sort: 1,
   },
   {
     itemKey: 'can',
@@ -71,7 +97,12 @@ export const PET_ITEMS = [
     growth: 35,
     stamina: 20,
     intimacy: 1,
-    desc: '豪华大餐，成长 +35 / 体力 +20 / 亲密 +1',
+    favoriteSpecies: 'dog',
+    bonusGrowth: 5,
+    bonusIntimacy: 1,
+    desc: '豪华大餐，成长 +35 / 体力 +20 / 亲密 +1；狗狗吃额外 +5 成长 +1 亲密',
+    status: 1,
+    sort: 2,
   },
   {
     itemKey: 'fish',
@@ -81,12 +112,92 @@ export const PET_ITEMS = [
     growth: 20,
     stamina: 10,
     intimacy: 0,
-    desc: '出游加成：当日出游金币 ×1.05',
+    favoriteSpecies: 'cat',
+    bonusGrowth: 5,
+    bonusIntimacy: 1,
+    desc: '出游加成：当日出游金币 ×1.05；猫咪吃额外 +5 成长 +1 亲密',
+    status: 1,
+    sort: 3,
   },
-] as const
+  {
+    itemKey: 'cat_kibble',
+    name: '猫粮',
+    emoji: '🥣',
+    price: 30,
+    growth: 18,
+    stamina: 10,
+    intimacy: 0,
+    favoriteSpecies: 'cat',
+    bonusGrowth: 5,
+    bonusIntimacy: 1,
+    desc: '每日一碗，成长 +18 / 体力 +10；猫咪吃额外 +5 成长 +1 亲密',
+    status: 1,
+    sort: 4,
+  },
+  {
+    itemKey: 'dog_kibble',
+    name: '狗粮',
+    emoji: '🍲',
+    price: 30,
+    growth: 18,
+    stamina: 10,
+    intimacy: 0,
+    favoriteSpecies: 'dog',
+    bonusGrowth: 5,
+    bonusIntimacy: 1,
+    desc: '营养均衡，成长 +18 / 体力 +10；狗狗吃额外 +5 成长 +1 亲密',
+    status: 1,
+    sort: 5,
+  },
+  {
+    itemKey: 'bone',
+    name: '骨头',
+    emoji: '🦴',
+    price: 45,
+    growth: 24,
+    stamina: 8,
+    intimacy: 1,
+    favoriteSpecies: 'dog',
+    bonusGrowth: 5,
+    bonusIntimacy: 1,
+    desc: '磨牙好物，成长 +24 / 体力 +8 / 亲密 +1；狗狗吃额外 +5 成长 +1 亲密',
+    status: 1,
+    sort: 6,
+  },
+]
 
-export function findItem(itemKey: string) {
-  return PET_ITEMS.find(i => i.itemKey === itemKey) || null
+const toNonNegInt = (value: unknown, fallback = 0): number => {
+  const n = Number(value)
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback
+}
+
+/** 规范化道具配置，非法字段回退默认值 */
+export function normalizePetItem(raw: unknown, index = 0): PetItem | null {
+  if (!raw || typeof raw !== 'object') return null
+  const row = raw as Record<string, unknown>
+  const itemKey = String(row.itemKey ?? '').trim()
+  const name = String(row.name ?? '').trim()
+  if (!itemKey || !name) return null
+  const favorite = String(row.favoriteSpecies ?? '')
+  return {
+    itemKey,
+    name,
+    emoji: String(row.emoji ?? '').trim() || '🍽️',
+    price: toNonNegInt(row.price),
+    growth: toNonNegInt(row.growth),
+    stamina: toNonNegInt(row.stamina),
+    intimacy: toNonNegInt(row.intimacy),
+    favoriteSpecies: favorite === 'cat' || favorite === 'dog' ? favorite : '',
+    bonusGrowth: toNonNegInt(row.bonusGrowth),
+    bonusIntimacy: toNonNegInt(row.bonusIntimacy),
+    desc: String(row.desc ?? ''),
+    status: row.status === undefined ? 1 : Number(row.status) ? 1 : 0,
+    sort: row.sort === undefined ? index + 1 : toNonNegInt(row.sort, index + 1),
+  }
+}
+
+export function findItem(itemKey: string, items: readonly PetItem[] = PET_ITEMS) {
+  return items.find(i => i.itemKey === itemKey) || null
 }
 
 /** 出游目的地 */
@@ -288,7 +399,10 @@ export const PET_CONFIG_DEFAULTS: Record<string, Record<string, unknown>> = {
     airdropMode: AIRDROP_MODE_POOL,
     airdropFixed: AIRDROP_FIXED_DEFAULT,
     airdropPrizes: AIRDROP_PRIZES,
-    feedPrices: { cat_food: 20, can: 60, fish: 100 },
+  },
+  items: {
+    list: PET_ITEMS,
+    removed: [],
   },
   gomoku: {
     bets: [10, 50, 100],
