@@ -40,6 +40,16 @@ export class NoticeManageController {
     return this.noticeManageService.list(query)
   }
 
+  @Get('users')
+  searchUsers(
+    @Query('keyword') keyword?: string,
+    @Query('ids') ids?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string
+  ) {
+    return this.noticeManageService.searchUsers(keyword, ids, page, pageSize)
+  }
+
   @Get('detail/:id')
   detail(@Param('id') id: string) {
     return this.noticeManageService.detail(Number(id))

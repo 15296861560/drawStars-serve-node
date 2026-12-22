@@ -167,6 +167,8 @@ model Notice {
   // 发送渠道（可多选，逗号分隔）：mp=小程序 mg=小游戏 pc=PC端 all=全部渠道；
   // 公开列表按渠道过滤：channels 含 all 或含请求渠道即对该渠道可见
   channels   String? @db.VarChar(255)
+  // 指定接收用户 ID（JSON 数组）；为空表示发送给全部用户
+  targetUserIds String? @map("target_user_ids") @db.Text
   createTime BigInt? @map("create_time")
   updateTime BigInt? @map("update_time")
 
