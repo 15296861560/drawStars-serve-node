@@ -173,9 +173,9 @@ export class PetService {
         coinCost = price
       }
       const grown = await this.core.applyGrowth(tx, pet, growthDelta)
-      const cap = staminaCapOf(pet.level)
+      const cap = staminaCapOf(grown.pet.level)
       const stamina = Math.min(cap, pet.stamina + item.stamina)
-      let updated = await tx.pet.update({
+      const updated = await tx.pet.update({
         where: { id: pet.id },
         data: {
           stamina,
@@ -203,7 +203,7 @@ export class PetService {
       })
       const wallet = await this.core.getWallet(userId)
       return {
-        pet: grown.pet,
+        pet: updated,
         wallet,
         levelUp: grown.levelUp,
         coinCost,
