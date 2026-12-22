@@ -243,6 +243,19 @@ export const PET_SKINS = [
   },
 ] as const
 
+/** 五子棋机器人难度与默认三档（简单/中等/困难） */
+export const GOMOKU_BOT_DIFFICULTIES = ['easy', 'medium', 'hard'] as const
+export const GOMOKU_BOT_DIFFICULTY_LABELS: Record<string, string> = {
+  easy: '简单',
+  medium: '中等',
+  hard: '困难',
+}
+export const GOMOKU_BOT_TIERS = [
+  { bet: 100, difficulty: 'easy' },
+  { bet: 1000, difficulty: 'medium' },
+  { bet: 2000, difficulty: 'hard' },
+] as const
+
 /** 默认配置（首次读取/seed 写入） */
 export const PET_CONFIG_DEFAULTS: Record<string, Record<string, unknown>> = {
   base: {
@@ -279,6 +292,7 @@ export const PET_CONFIG_DEFAULTS: Record<string, Record<string, unknown>> = {
   },
   gomoku: {
     bets: [10, 50, 100],
+    botTiers: GOMOKU_BOT_TIERS,
     dailyLimit: 5,
     turnSeconds: 30,
     timeoutLimit: 2,

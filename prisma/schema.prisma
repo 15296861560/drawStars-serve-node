@@ -2148,6 +2148,8 @@ model PetGomokuMatch {
   id             String    @id @db.VarChar(32)
   blackUserId    BigInt    @map("black_user_id") @db.UnsignedBigInt
   whiteUserId    BigInt?   @map("white_user_id") @db.UnsignedBigInt
+  mode           String    @default("random") @db.VarChar(16) // random / friend / bot
+  botLevel       String?   @map("bot_level") @db.VarChar(16) // 机器人难度：easy / medium / hard
   bet            Int       @default(10)
   status         String    @default("waiting") @db.VarChar(16) // waiting / playing / finished / cancelled
   boardJson      Json?     @map("board_json")
@@ -2179,6 +2181,22 @@ model PetEventLog {
 
   @@index([userId, createdAt], map: "idx_user_created")
   @@map("pet_event_log")
+}
+
+/// 站内通知（宠友互动 / 五子棋邀请 / 系统提示）
+model PetNotification {
+  id          String    @id @db.VarChar(32)
+  userId      BigInt    @map("user_id") @db.UnsignedBigInt
+  type        String    @db.VarChar(32)
+  title       String    @db.VarChar(128)
+  content     String?   @db.VarChar(255)
+  payloadJson Json?     @map("payload_json")
+  readAt      DateTime? @map("read_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, createdAt], map: "idx_notif_user_created")
+  @@index([userId, readAt], map: "idx_notif_user_read")
+  @@map("pet_notification")
 }
 
 /// 皮肤字典

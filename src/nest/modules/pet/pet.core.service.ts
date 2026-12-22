@@ -306,6 +306,30 @@ export class PetCoreService {
     }
   }
 
+  /* ---------- 站内通知 ---------- */
+  async addNotification(
+    userId: bigint,
+    type: string,
+    title: string,
+    content = '',
+    payload?: Record<string, unknown>
+  ) {
+    try {
+      await this.db.petNotification.create({
+        data: {
+          id: genId(),
+          userId,
+          type,
+          title,
+          content: content || null,
+          payloadJson: payload ? (payload as object) : undefined,
+        },
+      })
+    } catch {
+      /* 通知落库失败不影响主流程 */
+    }
+  }
+
   async listEvents(userId: bigint, type: string, page: number, pageSize: number, skip: number) {
     const where: Record<string, unknown> = { userId }
     if (type) where.type = type

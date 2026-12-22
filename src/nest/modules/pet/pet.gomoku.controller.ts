@@ -6,6 +6,11 @@ import { PetGomokuService } from './pet.gomoku.service'
 export class PetGomokuController {
   constructor(private readonly service: PetGomokuService) {}
 
+  @Get('gomoku/meta')
+  meta(@CurrentUser() auth: Record<string, unknown>) {
+    return this.service.meta(auth)
+  }
+
   @Get('gomoku/mine')
   mine(@CurrentUser() auth: Record<string, unknown>, @Query() query: Record<string, unknown>) {
     return this.service.mine(auth, query)

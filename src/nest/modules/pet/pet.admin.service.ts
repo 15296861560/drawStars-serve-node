@@ -199,6 +199,26 @@ export class PetAdminService {
           return '押注档位必须为正整数数组'
         }
       }
+      if (value.botTiers !== undefined) {
+        const tiers = value.botTiers
+        if (!Array.isArray(tiers) || tiers.length !== 3) {
+          return '机器人档位必须配置 3 档（简单/中等/困难）'
+        }
+        const difficulties = new Set<string>()
+        for (const raw of tiers) {
+          const tier = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+          const bet = Number(tier.bet)
+          if (!isNumber(tier.bet) || !Number.isInteger(bet) || bet <= 0) {
+            return '机器人档位押注金额必须为正整数'
+          }
+          const difficulty = String(tier.difficulty || '')
+          if (!['easy', 'medium', 'hard'].includes(difficulty)) {
+            return '机器人档位难度必须为简单/中等/困难'
+          }
+          if (difficulties.has(difficulty)) return '机器人档位难度不能重复'
+          difficulties.add(difficulty)
+        }
+      }
     }
     return ''
   }

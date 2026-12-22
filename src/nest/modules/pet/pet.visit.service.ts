@@ -89,6 +89,9 @@ export class PetVisitService {
     })
     const myName = await this.core.getUserName(userId)
     await this.core.addEvent(otherId, 'visit', `${myName} 来家里坐了一会儿`)
+    await this.core.addNotification(otherId, 'visit', `${myName} 来串门了`, '有朋友来小窝坐了一会儿', {
+      userId: String(userId),
+    })
     pushUser(otherId, 'pet.visit', { userId: String(userId), name: myName })
     return { ok: true, visitToday: count + 1 }
   }
@@ -115,6 +118,7 @@ export class PetVisitService {
     const targetWallet = await this.core.getWallet(otherId)
     const shield = targetWallet.shieldUntil && new Date(targetWallet.shieldUntil).getTime() > Date.now()
     const outcome = shield ? PRANK_OUTCOMES[4] : pickWeighted(PRANK_OUTCOMES)
+    const myName = await this.core.getUserName(userId)
     if (outcome.key === 'shield') {
       await this.core.db.petVisit.create({
         data: {
@@ -128,6 +132,9 @@ export class PetVisitService {
         },
       })
       await this.core.addEvent(otherId, 'prank', '有朋友撞上了护盾，弹回去了')
+      await this.core.addNotification(otherId, 'prank', `${myName} 来拆家，被护盾弹回去了`, '护盾挡住了这次拆家', {
+        userId: String(userId),
+      })
       pushUser(otherId, 'pet.shield_block', { userId: String(userId) })
       return { outcome: { key: 'shield', name: outcome.name }, coinsDelta: 0, shield: true, targetCoins: targetWallet.coins }
     }
@@ -161,11 +168,17 @@ export class PetVisitService {
         },
       })
     })
-    const myName = await this.core.getUserName(userId)
     await this.core.addEvent(
       otherId,
       'prank',
       coinsDelta > 0 ? `${myName} 来拆家，拿走了 ${coinsDelta} 金币` : `${myName} 来拆家，被你当场抓住`
+    )
+    await this.core.addNotification(
+      otherId,
+      'prank',
+      coinsDelta > 0 ? `${myName} 来拆家，拿走了 ${coinsDelta} 金币` : `${myName} 来拆家，被你当场抓住`,
+      coinsDelta > 0 ? '小窝的金币少了，记得去收拾一下' : '还好及时发现了',
+      { userId: String(userId), coinsDelta }
     )
     if (coinsDelta > 0) {
       pushUser(otherId, 'pet.prank', { userId: String(userId), name: myName, coinsDelta })

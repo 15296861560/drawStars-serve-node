@@ -193,6 +193,10 @@ export class PetFriendService {
 
     await this.core.addEvent(userId, 'friend_feed', `给 ${targetPet.name} 送去一口投喂`)
     await this.core.addEvent(otherId, 'friend_feed', '收到了远方寄来的一口投喂')
+    const myName = await this.core.getUserName(userId)
+    await this.core.addNotification(otherId, 'friend_feed', `${myName} 来投喂了`, '你的宠物收了 5 成长', {
+      fromUserId: String(userId),
+    })
     await this.core.checkSkins(userId)
     await this.core.checkSkins(otherId, targetPet)
     pushUser(otherId, 'pet.feed', { fromUserId: String(userId), growth: 5 })
@@ -284,6 +288,12 @@ export class PetFriendService {
     if (justBonded) {
       await this.core.addEvent(userId, 'friend_bonded', '陪伴满十天，正式结伴')
       await this.core.addEvent(otherId, 'friend_bonded', '陪伴满十天，正式结伴')
+      await this.core.addNotification(userId, 'friend_bonded', '你们正式结伴啦', '连续 10 天互相投喂，成为了结伴宠友', {
+        userId: String(otherId),
+      })
+      await this.core.addNotification(otherId, 'friend_bonded', '你们正式结伴啦', '连续 10 天互相投喂，成为了结伴宠友', {
+        userId: String(userId),
+      })
     }
     return { streakDays: bond.streakDays, status: bond.status, justBonded }
   }
@@ -302,6 +312,10 @@ export class PetFriendService {
     })
     await this.core.addEvent(userId, 'friend_release', '这段结伴停在今天')
     await this.core.addEvent(otherId, 'friend_release', '这段结伴停在今天')
+    const myName = await this.core.getUserName(userId)
+    await this.core.addNotification(otherId, 'friend_release', '结伴已解除', `${myName} 解除了你们的结伴关系`, {
+      userId: String(userId),
+    })
     pushUser(otherId, 'pet.friend_release', { userId: String(userId) })
     return { released: true }
   }

@@ -22,6 +22,8 @@ import { PetSkinService } from './pet.skin.service'
 import { PetAdminController } from './pet.admin.controller'
 import { PetAdminService } from './pet.admin.service'
 import { PetSchedulerService } from './pet.scheduler.service'
+import { PetNotificationController } from './pet.notification.controller'
+import { PetNotificationService } from './pet.notification.service'
 
 @Module({
   imports: [LogsModule],
@@ -32,6 +34,7 @@ import { PetSchedulerService } from './pet.scheduler.service'
     PetTravelController,
     PetWalletController,
     PetGomokuController,
+    PetNotificationController,
     PetSkinController,
     PetAdminController,
   ],
@@ -43,6 +46,7 @@ import { PetSchedulerService } from './pet.scheduler.service'
     PetTravelService,
     PetWalletService,
     PetGomokuService,
+    PetNotificationService,
     PetSkinService,
     PetAdminService,
     PetSchedulerService,
