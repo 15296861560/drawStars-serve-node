@@ -23,6 +23,7 @@ import { WorkflowModule } from './modules/workflow/workflow.module'
 import { PartyModule } from './modules/party/party.module'
 import { AssessmentModule } from './modules/assessment/assessment.module'
 import { PetModule } from './modules/pet/pet.module'
+import { DealerModule } from './modules/dealer/dealer.module'
 import { AuthGuard } from './common/guards/auth.guard'
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor'
 import { ResponseInterceptor } from './common/interceptors/response.interceptor'
@@ -54,7 +55,8 @@ import { ResponseInterceptor } from './common/interceptors/response.interceptor'
     WorkflowModule,
     PartyModule,
     AssessmentModule,
-    PetModule
+    PetModule,
+    DealerModule
   ],
   providers: [
     { provide: APP_GUARD, useClass: AuthGuard },

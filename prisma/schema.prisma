@@ -2271,3 +2271,206 @@ model PetAudit {
   @@index([status, createdAt], map: "idx_status_created")
   @@map("pet_audit")
 }
+
+/// ================= 发牌助手（dealer，PRD v1.0） =================
+
+/// 发牌房间（主持人 + 带序号座位 + 当前轮次）
+model DealerRoom {
+  id             String    @id @db.VarChar(32)
+  roomNo         String    @unique(map: "uk_dealer_room_no") @map("room_no") @db.VarChar(6)
+  gameKey        String    @default("werewolf") @map("game_key") @db.VarChar(20)
+  hostClientKey  String    @map("host_client_key") @db.VarChar(64)
+  status         String    @default("waiting") @db.VarChar(16) // waiting / dealt / settled / closed
+  boardSource    String    @default("builtin") @map("board_source") @db.VarChar(16) // builtin / local
+  boardId        String?   @map("board_id") @db.VarChar(64)
+  boardSnapshot  Json      @map("board_snapshot")
+  currentRoundNo Int       @default(1) @map("current_round_no")
+  currentRoundId String?   @map("current_round_id") @db.VarChar(32)
+  betEnabled     Boolean   @default(true) @map("bet_enabled") @db.TinyInt
+  // 房间点位（附近房间查找）：主持人创建时静默上报，拒绝定位授权则为 null（不参与附近查找）
+  latitude       Float?
+  longitude      Float?
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+  closedAt       DateTime? @map("closed_at")
+
+  @@index([status], map: "idx_dealer_room_status")
+  @@index([hostClientKey], map: "idx_dealer_room_host")
+  @@map("dealer_room")
+}
+
+/// 房间成员（主持人 / 玩家；座位号可空 = 未落座候补）
+model DealerMember {
+  id        String    @id @db.VarChar(32)
+  roomId    String    @map("room_id") @db.VarChar(32)
+  clientKey String    @map("client_key") @db.VarChar(64)
+  role      String    @default("player") @db.VarChar(8) // host / player
+  seatNo    Int?      @map("seat_no")
+  name      String    @default("星河旅人") @db.VarChar(32)
+  avatarUrl String    @default("") @map("avatar_url") @db.VarChar(255)
+  isOnline  Boolean   @default(true) @map("is_online") @db.TinyInt
+  joinedAt  DateTime  @default(now()) @map("joined_at")
+  leftAt    DateTime? @map("left_at")
+
+  @@unique([roomId, clientKey], map: "uk_dealer_member_room_client")
+  @@unique([roomId, seatNo], map: "uk_dealer_member_room_seat")
+  @@index([clientKey], map: "idx_dealer_member_client")
+  @@index([roomId], map: "idx_dealer_member_room")
+  @@map("dealer_member")
+}
+
+/// 轮次（每轮一次发牌；流局 / 结算后递增下一轮）
+model DealerRound {
+  id                 String    @id @db.VarChar(32)
+  roomId             String    @map("room_id") @db.VarChar(32)
+  roundNo            Int       @map("round_no")
+  status             String    @default("waiting") @db.VarChar(16) // waiting / dealt / settled / voided
+  boardSnapshot      Json?     @map("board_snapshot")
+  winningCamp        String?   @map("winning_camp") @db.VarChar(16) // wolf / good / other
+  dealtAt            DateTime? @map("dealt_at")
+  finishedAt         DateTime? @map("finished_at")
+  settledByClientKey String?   @map("settled_by_client_key") @db.VarChar(64)
+  extra              Json?
+  createdAt          DateTime  @default(now()) @map("created_at")
+
+  @@unique([roomId, roundNo], map: "uk_dealer_round_room_no")
+  @@index([roomId], map: "idx_dealer_round_room")
+  @@index([status, finishedAt], map: "idx_dealer_round_status")
+  @@map("dealer_round")
+}
+
+/// 身份分配（每轮每个座位 1 张身份牌；仅本人与主持人可读）
+model DealerAssignment {
+  id        String   @id @db.VarChar(32)
+  roundId   String   @map("round_id") @db.VarChar(32)
+  roomId    String   @map("room_id") @db.VarChar(32)
+  seatNo    Int      @map("seat_no")
+  memberId  String   @map("member_id") @db.VarChar(32)
+  clientKey String   @map("client_key") @db.VarChar(64)
+  roleKey   String   @map("role_key") @db.VarChar(48)
+  roleName  String   @map("role_name") @db.VarChar(32)
+  camp      String   @db.VarChar(16)
+  category  String   @db.VarChar(16)
+  skillDesc String?  @map("skill_desc") @db.VarChar(255)
+  icon      String?  @db.VarChar(16)
+  isCustom  Boolean  @default(false) @map("is_custom") @db.TinyInt
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([roundId, seatNo], map: "uk_dealer_assign_round_seat")
+  @@unique([roundId, memberId], map: "uk_dealer_assign_round_member")
+  @@index([roundId], map: "idx_dealer_assign_round")
+  @@index([roomId], map: "idx_dealer_assign_room")
+  @@map("dealer_assignment")
+}
+
+/// 星光投注（每人每轮最多 1 笔；仅押自己获胜；固定 2 倍返还）
+model DealerBet {
+  id        String    @id @db.VarChar(32)
+  roomId    String    @map("room_id") @db.VarChar(32)
+  roundId   String    @map("round_id") @db.VarChar(32)
+  memberId  String    @map("member_id") @db.VarChar(32)
+  clientKey String    @map("client_key") @db.VarChar(64)
+  seatNo    Int       @map("seat_no")
+  tier      Int
+  stake     Int
+  status    String    @default("pending") @db.VarChar(16) // pending / won / lost / refunded / withdrawn
+  payout    Int       @default(0)
+  net       Int       @default(0)
+  betDay    String    @map("bet_day") @db.VarChar(8)
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at")
+  settledAt DateTime? @map("settled_at")
+
+  @@unique([roundId, memberId], map: "uk_dealer_bet_round_member")
+  @@index([roomId], map: "idx_dealer_bet_room")
+  @@index([clientKey, betDay], map: "idx_dealer_bet_client_day")
+  @@index([betDay], map: "idx_dealer_bet_day")
+  @@map("dealer_bet")
+}
+
+/// 结算明细（阵营加减分 / 投注输赢 / 流局退回；幂等防重）
+model DealerScoreLedger {
+  id        String   @id @db.VarChar(32)
+  roomId    String   @map("room_id") @db.VarChar(32)
+  roundId   String   @map("round_id") @db.VarChar(32)
+  memberId  String   @map("member_id") @db.VarChar(32)
+  clientKey String   @map("client_key") @db.VarChar(64)
+  kind      String   @db.VarChar(20) // camp_win / camp_lose / bet_win / bet_lose / bet_refund
+  delta     Int      @default(0)
+  expected  Int?
+  meta      Json?
+  day       String   @db.VarChar(8)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([roundId, memberId, kind], map: "uk_dealer_ledger_round_member_kind")
+  @@index([clientKey, day], map: "idx_dealer_ledger_client_day")
+  @@index([roundId], map: "idx_dealer_ledger_round")
+  @@map("dealer_score_ledger")
+}
+
+/// 内置版型（PC 管理员维护；小程序只读）
+model DealerBoard {
+  id          String   @id @db.VarChar(32)
+  gameKey     String   @default("werewolf") @map("game_key") @db.VarChar(20)
+  name        String   @db.VarChar(40)
+  playerCount Int      @map("player_count")
+  rolesJson   Json     @map("roles_json")
+  ruleDocId   String?  @map("rule_doc_id") @db.VarChar(32)
+  status      String   @default("published") @db.VarChar(16) // draft / published / offline / deleted
+  sortWeight  Int      @default(0) @map("sort_weight")
+  version     Int      @default(1)
+  createdBy   String   @default("system") @map("created_by") @db.VarChar(64)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@index([gameKey, status], map: "idx_dealer_board_game_status")
+  @@map("dealer_board")
+}
+
+/// 内置身份库（PC 管理员维护）
+model DealerRole {
+  id         String   @id @db.VarChar(32)
+  gameKey    String   @default("werewolf") @map("game_key") @db.VarChar(20)
+  roleKey    String   @map("role_key") @db.VarChar(48)
+  name       String   @db.VarChar(32)
+  category   String   @db.VarChar(16) // divine / wolf / villager / other
+  camp       String   @db.VarChar(16) // wolf / good / other
+  skillDesc  String   @default("") @map("skill_desc") @db.VarChar(255)
+  icon       String   @default("🎭") @db.VarChar(16)
+  status     String   @default("online") @db.VarChar(16) // online / offline
+  sortWeight Int      @default(0) @map("sort_weight")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([gameKey, roleKey], map: "uk_dealer_role_game_key")
+  @@index([gameKey, category], map: "idx_dealer_role_game_category")
+  @@map("dealer_role")
+}
+
+/// 规则文档（PC 管理员维护；小程序只读）
+model DealerRuleDoc {
+  id          String    @id @db.VarChar(32)
+  gameKey     String    @default("werewolf") @map("game_key") @db.VarChar(20)
+  title       String    @db.VarChar(80)
+  category    String    @db.VarChar(20) // beginner / host / role / board
+  summary     String    @default("") @db.VarChar(160)
+  contentMd   String    @map("content_md") @db.Text
+  pinned      Boolean   @default(false) @db.TinyInt
+  status      String    @default("published") @db.VarChar(16) // draft / published / offline
+  sortWeight  Int       @default(0) @map("sort_weight")
+  publishedAt DateTime? @map("published_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@index([gameKey, status], map: "idx_dealer_rule_game_status")
+  @@map("dealer_rule_doc")
+}
+
+/// 发牌助手全局配置（key-value）
+model DealerConfig {
+  key       String   @id @db.VarChar(64)
+  value     Json
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("dealer_config")
+}
